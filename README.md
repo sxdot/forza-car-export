@@ -14,6 +14,9 @@ forza-car-export list   "Forza Motorsport 2.iso"
 forza-car-export export "Forza Motorsport 2.iso" --car fer_f40_87 -o out [--kit race] [--lod 1] [--no-interior]
 ```
 
+DLC packages (the long file names without an ending) open as they are. Give the game's disc too, since DLC cars use
+wheels, brakes and textures from it: `forza-car-export list "Forza Motorsport 2.iso" 59C9301E...`. In the window, pick both files.
+
 Each GLB holds the whole car: one object per part, wheels in place (`rim_FL`, `tire_FL`...), textures embedded, metres,
 ground at 0, nose at +Z (`front = "-y"` for carkit). Materials get names whose words GT3R and GT4R
 read as roles (`paint_`, `glass_`, `tail_`...); the game's own name is in the material's extras.
@@ -31,7 +34,8 @@ one. Brake discs and calipers follow the car's stock size, type, caliper angle a
 | --- | --- |
 | Forza Motorsport 2 | disc image: all 310 cars export; 4 looked at in Blender. 3 aftermarket wheels do not read. |
 | Forza Horizon | extracted folder: 7 cars exported, not looked at yet |
-| Motorsport 3, 4, Horizon 2, DLC packages | written from the format notes, never run on real files |
+| Motorsport 2 DLC | March Car Pack: all 13 cars export and were looked at in Blender |
+| Motorsport 3, 4, Horizon 2 and their DLC | written from the format notes, never run on real files |
 
 Builds run on GitHub Actions only, with `sccache` as the compiler cache: Linux on every push, Windows and macOS on a
 `v*` tag or a manual run with "all platforms" ticked.
