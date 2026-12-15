@@ -2,6 +2,7 @@ mod carbin;
 mod db;
 mod export;
 mod glb;
+mod gui;
 mod material;
 mod rd;
 mod vfs;
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 const HELP: &str = "\
 Forza Car Export: cars from the Xbox 360 Forza games to GLB
 
+  forza-car-export                         open the window
   forza-car-export list   <source>...
   forza-car-export export <source>... (--car NAME)... | --all  [-o FOLDER] [options]
   forza-car-export check  <source>...      read every car and wheel, report problems
@@ -25,6 +27,7 @@ Forza Car Export: cars from the Xbox 360 Forza games to GLB
   --kit NAME       body kit: stock (default), race, b, c... (an export lists what the car has)
   --no-wheels      body only
   --no-interior    leave out the seats, dashboard and roll cage
+  --raised         pop-up headlamps up (default: closed)
   --raw-names      keep the game's material names (default: names GT3R / GT4R understand)
 ";
 
@@ -37,7 +40,7 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let command = args.next().unwrap_or_default();
+    let Some(command) = args.next() else { return gui::run() };
     let (mut sources, mut cars, mut all, mut out) = (Vec::<PathBuf>::new(), Vec::new(), false, PathBuf::from("."));
     let mut opt = Options::default();
     while let Some(a) = args.next() {
@@ -50,6 +53,7 @@ fn run() -> Result<()> {
             "--kit" => opt.variant = value()?,
             "--no-wheels" => opt.wheels = false,
             "--no-interior" => opt.interior = false,
+            "--raised" => opt.raised = true,
             "--raw-names" => opt.raw_names = true,
             x if x.starts_with("--") => bail!("unknown option {x}\n\n{HELP}"),
             x => sources.push(x.into()),
@@ -67,7 +71,7 @@ fn run() -> Result<()> {
         "list" => {
             for c in &lib.cars {
                 match lib.data(c) {
-                    Some(d) => println!("{:40} {}", c.name, d.year),
+                    Some(d) => println!("{:40} {} {}", c.name, c.make(), d.year),
                     None => println!("{}", c.name),
                 }
             }

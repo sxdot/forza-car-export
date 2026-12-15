@@ -36,7 +36,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: forza-car-export-linux-x86_64
-          path: target/release/forza-car-export
+          path: |
+            target/release/forza-car-export
+            packaging/linux
 
   desktop:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.all_platforms

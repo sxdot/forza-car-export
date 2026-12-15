@@ -19,13 +19,15 @@ pub struct Options {
     pub variant: String,
     pub wheels: bool,
     pub interior: bool,
+    /// Pop-up headlamps (and other moving parts) raised instead of closed.
+    pub raised: bool,
     /// Keep the game's material names instead of the Revisited games' role names.
     pub raw_names: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { lod: 0, variant: "stock".into(), wheels: true, interior: true, raw_names: false }
+        Options { lod: 0, variant: "stock".into(), wheels: true, interior: true, raised: false, raw_names: false }
     }
 }
 
@@ -40,6 +42,21 @@ pub struct Library {
 pub struct Car {
     key: String,
     pub name: String,
+}
+
+const MAKES: &str = "acu Acura,alf Alfa Romeo,asc Ascari,ast Aston Martin,aud Audi,aus Austin,ben Bentley,bmw BMW,bug Bugatti,bui Buick,\
+cad Cadillac,che Chevrolet,chr Chrysler,cit Citroen,dod Dodge,eag Eagle,fer Ferrari,fia Fiat,for Ford,gmc GMC,gum Gumpert,hen Hennessey,\
+hon Honda,hyu Hyundai,inf Infiniti,jag Jaguar,koe Koenigsegg,lam Lamborghini,lan Lancia,lex Lexus,lot Lotus,lr Land Rover,mas Maserati,\
+maz Mazda,mcl McLaren,mer Mercedes-Benz,min MINI,mit Mitsubishi,nis Nissan,nob Noble,ope Opel,pag Pagani,pan Panoz,peu Peugeot,ply Plymouth,\
+pon Pontiac,por Porsche,pro Proto,rad Radical,ren Renault,ruf RUF,saa Saab,sal Saleen,sat Saturn,sci Scion,sea SEAT,she Shelby,ssc SSC,\
+sub Subaru,toy Toyota,tvr TVR,ult Ultima,vau Vauxhall,vol Volvo,vw Volkswagen";
+
+impl Car {
+    /// The maker from the file name's prefix, e.g. `Toyota` for `toy_suprarz_98`.
+    pub fn make(&self) -> &'static str {
+        let code = self.name.split('_').next().unwrap_or("").to_lowercase();
+        MAKES.split(',').find_map(|m| m.trim().split_once(' ').filter(|(c, _)| *c == code)).map_or("", |m| m.1)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -138,7 +155,8 @@ impl Library {
         }
         rep.kits = kits(chosen.iter().map(|c| c.1.name.as_str()));
         let keep = pick_variant(chosen.iter().map(|c| c.1.name.as_str()).collect(), &opt.variant);
-        chosen.retain(|c| keep.contains(&c.1.name) && !gauge_copy(&c.1.name) && (opt.interior || !interior_part(&c.1.name)));
+        let parts = skip_parts(&chosen.iter().map(|c| c.1.name.as_str()).collect::<Vec<_>>(), opt.raised);
+        chosen.retain(|c| !parts.contains(&c.1.name) && !stub(c.1) && keep.contains(&c.1.name) && !gauge_copy(&c.1.name) && (opt.interior || !interior_part(&c.1.name)));
         if chosen.is_empty() {
             bail!("the car has no geometry at LOD {lod}");
         }
@@ -215,17 +233,18 @@ impl Library {
             let rim = (d.tire[axle][2] * 0.0127 + 0.018).min(radius * 0.97);
             let center = [side * (d.track_outer[axle] - width) / 2.0, radius - d.ride_height[axle], d.center_z + if axle == 0 { -d.wheelbase } else { d.wheelbase } / 2.0];
             let (mx, sx) = ((tire_r.1 + tire_r.2) / 2.0, width / (tire_r.2 - tire_r.1).max(0.01));
-            // Modelled with the outer face at +X, the right side of the car; the left side is its mirror image.
+            // Modelled with the outer face at -X (every FM2 and Horizon wheel), the left side of the car;
+            // the right side is its mirror image.
             let shape = |v: &Vertex| {
                 let r = (v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt();
                 let to = if r <= rim1.0 { r * rim / rim1.0 } else { rim + (r - rim1.0) * (radius - rim) / (tire_r.0 - rim1.0).max(0.001) };
                 let k = if r > 1e-5 { to / r } else { 1.0 };
-                let p = [(v.pos[0] - mx) * sx * side + center[0], v.pos[1] * k + center[1], v.pos[2] * k + center[2]];
-                let n = norm([v.normal[0] / sx * side, v.normal[1], v.normal[2]]);
+                let p = [(v.pos[0] - mx) * sx * -side + center[0], v.pos[1] * k + center[1], v.pos[2] * k + center[2]];
+                let n = norm([v.normal[0] / sx * -side, v.normal[1], v.normal[2]]);
                 (frame(p), [-n[0], n[1], -n[2]])
             };
-            b.part(&format!("rim_{tag}"), rim_part, rim_lod, &zip, Place::Wheel(rim_lod), &shape, side < 0.0, &|m| !is_tire(m));
-            b.part(&format!("tire_{tag}"), part, tire_lod, &zip, Place::Wheel(tire_lod), &shape, side < 0.0, &|m| is_tire(m));
+            b.part(&format!("rim_{tag}"), rim_part, rim_lod, &zip, Place::Wheel(rim_lod), &shape, side > 0.0, &|m| !is_tire(m));
+            b.part(&format!("tire_{tag}"), part, tire_lod, &zip, Place::Wheel(tire_lod), &shape, side > 0.0, &|m| is_tire(m));
             let corner = ["lf", "rf", "lr", "rr"][axle * 2 + (side > 0.0) as usize];
             for (_, m) in brakes.iter().filter(|(c, _)| c == corner) {
                 for p in &m.parts {
@@ -269,15 +288,17 @@ fn split_variant(n: &str) -> Option<(&str, &str)> {
     (c.is_ascii_lowercase() && n.len() > 1).then(|| n.split_at(n.len() - 1))
 }
 
-/// Part name -> (family, suffix) for the parts that belong to a body kit family.
+/// Part name -> (family, suffix) for the parts that belong to a body kit family. A letter is a kit when the stock
+/// part (`bumperFa`, or `taillightL` for `taillightLd`) is there, or when the part is one kits replace: many cars
+/// have aftermarket skirts and wings only.
 fn families<'a>(names: &[&'a str]) -> BTreeMap<&'a str, (String, &'a str)> {
     let lower: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
     names.iter().filter_map(|n| {
         let (base, suffix) = split_variant(n)?;
-        // a family needs its stock part, or a race part
-        let stock = lower.contains(&format!("{}a", base.to_lowercase()));
-        let others = lower.iter().any(|o| o != &n.to_lowercase() && o.strip_prefix(&base.to_lowercase()).is_some_and(|s| s == "race" || (s.len() == 1 && s != "a")));
-        (suffix == "race" || (stock && (suffix != "a" || others))).then(|| (*n, (base.to_lowercase(), suffix)))
+        let b = base.to_lowercase();
+        let kit = suffix == "a" || suffix == "race" || lower.contains(&b) || lower.contains(&format!("{b}a"))
+            || ["skirtl", "skirtr", "wing", "bumperf", "bumperr", "hood", "taillightl", "taillightr", "glassltl", "glassrtl"].iter().any(|k| b.ends_with(k));
+        (kit && !["interior", "antenna"].contains(&n.to_lowercase().as_str())).then_some((*n, (b, suffix)))
     }).collect()
 }
 
@@ -291,12 +312,30 @@ fn pick_variant(names: Vec<&str>, want: &str) -> HashSet<String> {
     let want = if want.eq_ignore_ascii_case("stock") { "a".to_string() } else { want.to_lowercase() };
     let fam = families(&names);
     names.iter().filter(|n| match fam.get(*n) {
-        None => true,
+        // a stock part without the `a`: hidden by its replacement in the wanted kit
+        None => !fam.values().any(|(b, s)| *b == n.to_lowercase() && *s == want),
         Some((base, suffix)) => {
             let there = fam.values().any(|(b, s)| b == base && *s == want);
             *suffix == if there { want.as_str() } else { "a" }
         }
     }).map(|n| n.to_string()).collect()
+}
+
+/// Parts the artists left out on purpose, race plexiglass over the normal window, and one of each up / down pair.
+fn skip_parts(names: &[&str], raised: bool) -> HashSet<String> {
+    let lower: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let (want, other) = if raised { ("up", "down") } else { ("down", "up") };
+    names.iter().filter(|n| {
+        let n = n.to_lowercase();
+        ["exclude", "remove", "xxx", "original_", "old_"].iter().any(|p| n.starts_with(p)) || n.contains("damage_")
+            || n.strip_prefix("lexan").is_some_and(|r| lower.contains(&format!("glass{r}")) || lower.contains(&format!("glass{}", r.trim_end_matches('b'))))
+            || n.strip_suffix(other).is_some_and(|b| lower.contains(&format!("{b}{want}")))
+    }).map(|n| n.to_string()).collect()
+}
+
+/// A leftover of a few vertices with no usable place (its bounds are empty).
+fn stub(p: &Part) -> bool {
+    !p.origin.iter().all(|v| v.abs() < 100.0)
 }
 
 /// speed_min / _mid / _max mark a needle's travel: keep the first only.
@@ -467,5 +506,19 @@ mod tests {
         let r = pick_variant(n.clone(), "race");
         assert!(r.contains("bumperFrace") && r.contains("wingrace") && r.contains("skirtLa") && !r.contains("bumperFa"));
         assert_eq!(kits(n.into_iter()), ["b", "c", "race"]);
+        // no stock skirt or wing: nothing; a kit lamp replaces the plain one
+        let n = vec!["body", "skirtLb", "wingd", "taillightL", "taillightLd", "glassLF", "mirrorL", "antenna"];
+        assert_eq!(pick_variant(n.clone(), "stock").len(), 5);
+        let d = pick_variant(n, "d");
+        assert!(d.contains("taillightLd") && d.contains("wingd") && !d.contains("taillightL") && !d.contains("skirtLb"));
+    }
+
+    #[test]
+    fn left_out_parts() {
+        let n = ["headlightLup", "headlightLdown", "glassF", "lexanF", "lexanRR", "exclude_bumperFrameF", "wingUp", "body"];
+        let s = skip_parts(&n, false);
+        assert!(s.contains("headlightLup") && s.contains("lexanF") && s.contains("exclude_bumperFrameF"));
+        assert_eq!(s.len(), 3);
+        assert!(skip_parts(&n, true).contains("headlightLdown"));
     }
 }
