@@ -123,9 +123,12 @@ fn run() -> Result<()> {
 
 fn check(lib: &Library) -> Result<()> {
     let (mut ok, mut bad) = (0, 0);
-    for (k, _) in lib.files.list(|k| k.ends_with(".zip") && (k.contains("cars/") || k.contains("wheels/")) && !k.contains("audio")) {
-        let Some(Ok(d)) = lib.files.read(&k) else { continue };
-        let z = match zip::Zip::parse(d) {
+    // zips, and the folders content packs use instead
+    let found = lib.files.list(|k| (k.ends_with(".zip") || k.ends_with(".carbin")) && (k.contains("cars/") || k.contains("wheels/")) && !k.contains("audio"));
+    let archives: std::collections::BTreeSet<String> = found.iter().filter_map(|(k, _)| k.strip_suffix(".zip").or_else(|| Some(k.rsplit_once('/')?.0))).map(String::from).collect();
+    for k in archives {
+        let Some(z) = lib.files.archive(&k) else { continue };
+        let z = match z {
             Ok(z) => z,
             Err(e) => {
                 bad += 1;

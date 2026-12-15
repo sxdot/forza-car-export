@@ -77,6 +77,13 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
+/// The folder of a car that is not zipped, from the key of its main model: `cars/x` for `cars/x/x.carbin`.
+fn loose_car(k: &str) -> Option<&str> {
+    let (dir, f) = k.rsplit_once('/')?;
+    let (cars, name) = dir.rsplit_once('/')?;
+    ((cars == "cars" || cars.ends_with("/cars")) && f.strip_suffix(".carbin") == Some(name)).then_some(dir)
+}
+
 impl Library {
     pub fn open(paths: &[PathBuf]) -> Result<Library> {
         let files = Files::open(paths)?;
@@ -89,11 +96,19 @@ impl Library {
                     && !matches!(f, "shared.zip" | "driver.zip" | "appearancepresets.zip" | "nul_car_00.zip")
             })
             .into_iter()
-            .map(|(key, f)| Car { key, name: f[..f.len() - 4].to_string() })
+            .map(|(key, f)| Car { key: key[..key.len() - 4].to_string(), name: f[..f.len() - 4].to_string() })
             .collect();
+        // content packs keep a car as a folder: cars/NAME/name.carbin
+        for (key, f) in files.list(|k| loose_car(k).is_some()) {
+            let dir = loose_car(&key).unwrap_or_default();
+            let name = f[..f.len() - 7].to_string();
+            if !cars.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+                cars.push(Car { key: dir.to_string(), name });
+            }
+        }
         cars.sort_by_key(|c| c.name.to_lowercase());
         if cars.is_empty() {
-            bail!("no cars found (looked for Media/cars/*.zip)");
+            bail!("no cars found (looked for Media/cars/*.zip and car folders). Track and other packs have none");
         }
         if data.is_empty() {
             notes.push("no gamedb.slt with car data: wheels cannot be placed".into());
@@ -140,7 +155,7 @@ impl Library {
     }
 
     fn export_one(&self, car: &Car, out: &Path, opt: &Options, paint: Option<&Paint>, file: &str) -> Result<Report> {
-        let zip = Zip::parse(self.files.read(&car.key).context("car file is gone")??)?;
+        let zip = self.files.archive(&car.key).context("car file is gone")??;
         let mut rep = Report::default();
         let mut models: Vec<(Place, Model)> = Vec::new();
         let mut brakes: Vec<(String, Model)> = Vec::new();
@@ -233,8 +248,7 @@ impl Library {
     #[allow(clippy::too_many_arguments)]
     fn wheels(&self, car: &Car, d: &CarData, b: &mut Builder, brakes: &[(String, Model)], car_zip: &Zip, lod: u32, with_brakes: bool, frame: &dyn Fn([f32; 3]) -> [f32; 3]) -> Result<()> {
         let name = d.wheel.clone().unwrap_or_else(|| car.name.clone());
-        let raw = self.files.read(&format!("wheels/{name}.zip")).with_context(|| format!("wheels/{name}.zip is not on the disc"))??;
-        let zip = Zip::parse(raw)?;
+        let zip = self.files.archive(&format!("wheels/{name}")).with_context(|| format!("wheel {name} is not in the opened files (a DLC car may need the game disc opened too)"))??;
         let e = zip.entries.iter().find(|e| e.name.to_lowercase().ends_with(".carbin") && !e.name.to_lowercase().contains("stripped")).context("no wheel model")?;
         let model = Model::parse(&zip.read(e)?)?;
         let part = model.parts.iter().find(|p| p.name.eq_ignore_ascii_case("wheel")).or(model.parts.first()).context("empty wheel model")?;

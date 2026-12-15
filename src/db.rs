@@ -64,22 +64,35 @@ fn rows(c: &Connection, sql: &str) -> rusqlite::Result<Vec<Row>> {
     Ok(out)
 }
 
-fn load(data: &[u8], out: &mut HashMap<String, CarData>) -> rusqlite::Result<()> {
+/// Wheel and brake type names by id. A content pack's database holds only what it adds, so its cars
+/// may use names from the game's own.
+#[derive(Default)]
+struct Names {
+    wheels: HashMap<String, String>,
+    brakes: HashMap<String, String>,
+}
+
+fn open(data: &[u8]) -> rusqlite::Result<Connection> {
     let mut c = Connection::open_in_memory()?;
     c.deserialize_read_exact("main", data, data.len(), true)?;
-    let wheels: HashMap<String, String> = rows(&c, "SELECT ID AS id, MediaName AS name FROM List_Wheels")
+    Ok(c)
+}
+
+fn load(c: &Connection, names: &mut Names, out: &mut HashMap<String, CarData>) -> rusqlite::Result<()> {
+    let wheels: Vec<(String, String)> = rows(c, "SELECT ID AS id, MediaName AS name FROM List_Wheels")
         .unwrap_or_default()
         .into_iter()
         .filter_map(|r| Some((r.get("id")?.clone(), r.get("name")?.clone())))
         .collect();
+    names.wheels.extend(wheels);
     // FM2 keeps the body's measurements in Data_Car itself
-    let bodies: HashMap<String, Row> = rows(&c, "SELECT * FROM Data_CarBody")
+    let bodies: HashMap<String, Row> = rows(c, "SELECT * FROM Data_CarBody")
         .unwrap_or_default()
         .into_iter()
         .filter_map(|r| Some((r.get("id")?.clone(), r)))
         .collect();
     let mut paints: HashMap<String, Vec<Paint>> = HashMap::new();
-    for r in rows(&c, "SELECT * FROM Combo_Colors ORDER BY Ordinal, Sequence").unwrap_or_default() {
+    for r in rows(c, "SELECT * FROM Combo_Colors ORDER BY Ordinal, Sequence").unwrap_or_default() {
         let (Some(car), Some(rgb)) = (r.get("ordinal"), r.get("rgb").and_then(|v| v.parse::<i64>().ok())) else { continue };
         let tex = r.get("basetexture").map(|t| t.trim().to_lowercase()).and_then(|t| t.rsplit_once('.').map(|(a, _)| a.to_string()));
         paints.entry(car.clone()).or_default().push(Paint {
@@ -88,17 +101,19 @@ fn load(data: &[u8], out: &mut HashMap<String, CarData>) -> rusqlite::Result<()>
             texture: tex.filter(|t| t != "nodamage" && !t.is_empty()),
         });
     }
-    let kinds: HashMap<String, String> = rows(&c, "SELECT BrakeTypeID AS id, PartName AS name FROM List_BrakeType")
+    let kinds: Vec<(String, String)> = rows(c, "SELECT BrakeTypeID AS id, PartName AS name FROM List_BrakeType")
         .unwrap_or_default()
         .into_iter()
         .filter_map(|r| Some((r.get("id")?.clone(), r.get("name")?.to_lowercase())))
         .collect();
-    let brakes: HashMap<String, Row> = rows(&c, "SELECT * FROM List_UpgradeBrakes WHERE IsStock = 1")
+    names.brakes.extend(kinds);
+    let (wheels, kinds) = (&names.wheels, &names.brakes);
+    let brakes: HashMap<String, Row> = rows(c, "SELECT * FROM List_UpgradeBrakes WHERE IsStock = 1")
         .unwrap_or_default()
         .into_iter()
         .filter_map(|r| Some((r.get("ordinal")?.clone(), r)))
         .collect();
-    for r in rows(&c, "SELECT * FROM Data_Car")? {
+    for r in rows(c, "SELECT * FROM Data_Car")? {
         let (Some(id), Some(name)) = (r.get("id"), r.get("medianame")) else { continue };
         let body = bodies.get(&format!("{id}000")).or_else(|| bodies.get(id)).unwrap_or(&r);
         let num = |row: &Row, names: &[&str]| names.iter().find_map(|n| row.get(*n)?.parse::<f32>().ok()).unwrap_or(0.0);
@@ -140,9 +155,12 @@ fn load(data: &[u8], out: &mut HashMap<String, CarData>) -> rusqlite::Result<()>
 
 pub fn load_all(files: &Files, notes: &mut Vec<String>) -> HashMap<String, CarData> {
     let mut out = HashMap::new();
-    for (k, _) in files.list(|k| k.ends_with(".slt")) {
+    let mut names = Names::default();
+    let mut list = files.list(|k| k.ends_with(".slt"));
+    list.sort_by_key(|(k, _)| !k.ends_with("gamedb.slt")); // the game's own first
+    for (k, _) in list {
         if let Some(Ok(d)) = files.read(&k) {
-            if let Err(e) = load(&d, &mut out) {
+            if let Err(e) = open(&d).and_then(|c| load(&c, &mut names, &mut out)) {
                 if k.ends_with("gamedb.slt") {
                     notes.push(format!("{k}: {e}"));
                 }

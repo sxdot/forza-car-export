@@ -48,6 +48,19 @@ impl Zip {
         Ok(Zip { data, entries })
     }
 
+    /// Loose files as an archive, so a car kept in a folder reads like a zipped one.
+    pub fn from_files(files: Vec<(String, Vec<u8>)>) -> Zip {
+        let (mut data, mut entries) = (Vec::new(), Vec::new());
+        for (name, d) in files {
+            let mut crc = flate2::Crc::new();
+            crc.update(&d);
+            entries.push(Entry { name, method: 0, crc: crc.sum(), csize: d.len(), size: d.len(), header: data.len() });
+            data.extend_from_slice(&[0; 30]); // a local header without name or extra field
+            data.extend_from_slice(&d);
+        }
+        Zip { data, entries }
+    }
+
     /// Finds an entry by its path or, failing that, its bare file name (case ignored).
     pub fn find(&self, name: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.name.eq_ignore_ascii_case(name)).or_else(|| {
@@ -123,4 +136,16 @@ pub fn xmem_lzx(src: &[u8], size: usize) -> Result<Vec<u8>> {
         out.extend_from_slice(part);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loose_files() {
+        let z = Zip::from_files(vec![("a.carbin".into(), b"one".to_vec()), ("Lights.xds".into(), b"three".to_vec())]);
+        assert_eq!(z.read(z.find("lights.xds").unwrap()).unwrap(), b"three");
+        assert_eq!(z.read(&z.entries[0]).unwrap(), b"one");
+    }
 }

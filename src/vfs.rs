@@ -247,6 +247,20 @@ impl Files {
         self.map.iter().filter(|(k, _)| f(k)).map(|(k, v)| (k.clone(), v.0.clone())).collect()
     }
 
+    /// A car or wheel by its key without `.zip`, e.g. `wheels/aud_r8gt_11`: the zip of a disc or the folder of a content pack.
+    pub fn archive(&self, path: &str) -> Option<Result<Zip>> {
+        if let Some(d) = self.read(&format!("{path}.zip")) {
+            return Some(d.and_then(Zip::parse));
+        }
+        let dir = format!("{}/", path.to_lowercase());
+        let inside = |k: &str| {
+            let i = k.find(&dir).filter(|i| *i == 0 || k.as_bytes()[i - 1] == b'/')?;
+            Some(i + dir.len()).filter(|i| !k[*i..].contains('/'))
+        };
+        let list: Vec<_> = self.map.iter().filter(|(k, _)| inside(k).is_some()).map(|(_, (name, loc))| loc.read().map(|d| (name.clone(), d))).collect();
+        (!list.is_empty()).then(|| Ok(Zip::from_files(list.into_iter().collect::<Result<_>>()?)))
+    }
+
     /// Reads a file by the end of its key, e.g. `wheels/aud_r8gt_11.zip`.
     pub fn read(&self, path: &str) -> Option<Result<Vec<u8>>> {
         let k = path.to_lowercase();
