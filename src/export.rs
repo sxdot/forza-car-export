@@ -463,6 +463,28 @@ struct Builder<'a> {
     tris: usize,
 }
 
+/// Which side of the paint mask a surface is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layer {
+    /// The whole surface, or the triangles with paint only.
+    Whole,
+    Trim,
+    /// Triangles with paint and trim are drawn twice, each cut out where the other shows.
+    PaintCut,
+    TrimCut,
+}
+
+impl Layer {
+    fn suffix(self) -> &'static str {
+        match self {
+            Layer::Whole => "",
+            Layer::Trim => "_trim",
+            Layer::PaintCut => "_paintcut",
+            Layer::TrimCut => "_trimcut",
+        }
+    }
+}
+
 /// The material set a place uses.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Place2 {
@@ -505,13 +527,49 @@ impl Builder<'_> {
         }
         let mut prims: Vec<Value> = Vec::new();
         for (mat, g) in &groups {
-            let id = self.material(mat, zip, place);
             self.tris += g.index.len() / 3;
-            prims.push(self.glb.primitive(g, id));
+            for (layer, g) in self.paint_layers(mat, g, zip, place) {
+                let id = self.material(mat, layer, zip, place);
+                prims.push(self.glb.primitive(&g, id));
+            }
         }
         if !prims.is_empty() {
             self.glb.node(name, prims);
         }
+    }
+
+    /// Splits a painted surface along the texture's paint mask. The Revisited games tint all of a paint material, so
+    /// badges, lettering and trim drawn on the body need a material of their own.
+    fn paint_layers(&mut self, name: &str, g: &Geometry, zip: &Zip, place: Place) -> Vec<(Layer, Geometry)> {
+        let whole = |g: &Geometry| vec![(Layer::Whole, g.clone())];
+        if material::look(name) != Look::Paint {
+            return whole(g);
+        }
+        let Some((_, img)) = self.texture(name, zip, place) else { return whole(g) };
+        if !img.has_paint_mask() {
+            return whole(g);
+        }
+        let (mut paint, mut trim, mut both) = (vec![], vec![], vec![]);
+        for t in g.index.chunks_exact(3) {
+            match img.paint_under([0, 1, 2].map(|i| g.uv[t[i] as usize])) {
+                (true, true) => both.extend_from_slice(t),
+                (false, true) => trim.extend_from_slice(t),
+                _ => paint.extend_from_slice(t),
+            }
+        }
+        [(Layer::Whole, &paint), (Layer::Trim, &trim), (Layer::PaintCut, &both), (Layer::TrimCut, &both)]
+            .into_iter().filter(|(_, i)| !i.is_empty()).map(|(l, i)| (l, g.subset(i))).collect()
+    }
+
+    /// The first texture there is for a material, in the car's paint: (file without extension, picture).
+    fn texture(&mut self, name: &str, zip: &Zip, place: Place) -> Option<(String, Image)> {
+        let mut files = material::textures(name, self.game, place);
+        if let Some(own) = self.paint.as_ref().and_then(|p| p.texture.as_ref()) {
+            // some colours come with their own body texture (stripes, a second tone)
+            let swaps: Vec<_> = files.iter().filter(|f| f.0.starts_with("nodamage")).map(|f| (f.0.replace("nodamage", own), f.1)).collect();
+            files.splice(0..0, swaps);
+        }
+        files.into_iter().find_map(|(file, shared)| Some((file.trim_end_matches(".xds").to_string(), self.image(&file, shared, zip)?.clone())))
     }
 
     fn image(&mut self, file: &str, shared: bool, zip: &Zip) -> Option<&Image> {
@@ -532,7 +590,7 @@ impl Builder<'_> {
         self.images[&key].as_ref()
     }
 
-    fn material(&mut self, name: &str, zip: &Zip, place: Place) -> usize {
+    fn material(&mut self, name: &str, layer: Layer, zip: &Zip, place: Place) -> usize {
         let set = match place {
             Place::Main => Place2::Main,
             Place::Lod0 | Place::Brake => Place2::Close,
@@ -540,26 +598,22 @@ impl Builder<'_> {
             Place::Wheel(0) => Place2::WheelClose,
             Place::Wheel(_) => Place2::Wheel,
         };
-        let cache = self.tint.map_or(name.to_string(), |t| format!("{name}#{t:06x}"));
+        let cache = self.tint.map_or(name.to_string(), |t| format!("{name}#{t:06x}")) + layer.suffix();
         if let Some(i) = self.mats.get(&(cache.clone(), set)) {
             return *i;
         }
-        let look = material::look(name);
+        let trim = matches!(layer, Layer::Trim | Layer::TrimCut);
+        let look = if trim { Look::Plain } else { material::look(name) };
         let cut_ok = look == Look::Grille || name.eq_ignore_ascii_case("badge2");
         let mut tex = None;
-        let mut files = material::textures(name, self.game, place);
-        if let Some(own) = self.paint.as_ref().and_then(|p| p.texture.as_ref()) {
-            // some colours come with their own body texture (stripes, a second tone)
-            let swaps: Vec<_> = files.iter().filter(|f| f.0.starts_with("nodamage")).map(|f| (f.0.replace("nodamage", own), f.1)).collect();
-            files.splice(0..0, swaps);
-        }
-        for (file, shared) in files {
-            if let Some(img) = self.image(&file, shared, zip).cloned() {
-                let cut = cut_ok && img.has_cutout();
-                if let Ok(png) = img.png(cut) {
-                    tex = Some((file.trim_end_matches(".xds").to_string(), png, cut));
-                }
-                break;
+        if let Some((file, mut img)) = self.texture(name, zip, place) {
+            let layered = matches!(layer, Layer::PaintCut | Layer::TrimCut);
+            if layer == Layer::PaintCut {
+                img = img.inverted_alpha();
+            }
+            let cut = layered || (cut_ok && img.has_cutout());
+            if let Ok(png) = img.png(cut) {
+                tex = Some((file + if layered { layer.suffix() } else { "" }, png, cut));
             }
         }
         let (mut color, mut metallic, mut rough) = material::surface(look, name, tex.is_some());
@@ -574,7 +628,14 @@ impl Builder<'_> {
             let [r, g, b] = paint::linear(t);
             (color, metallic, rough) = ([r, g, b, 1.0], 0.1, 0.35);
         }
-        let mut out = if self.raw { name.to_string() } else { material::role_name(name) };
+        let mut out = match layer {
+            Layer::Whole | Layer::PaintCut if self.raw => name.to_string(),
+            Layer::Whole | Layer::PaintCut => material::role_name(name),
+            _ => material::role_name(name).replace("paint_", "trim_"),
+        };
+        if matches!(layer, Layer::PaintCut | Layer::TrimCut) {
+            out += "_edge";
+        }
         if matches!(place, Place::Wheel(_)) && !out.contains("rim") && !out.contains("tire") {
             out = format!("{out}_rim");
         }
@@ -599,7 +660,7 @@ impl Builder<'_> {
             m["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": t});
             if cut {
                 m["alphaMode"] = json!("MASK");
-                m["doubleSided"] = json!(true);
+                m["doubleSided"] = json!(layer == Layer::Whole);
             }
         }
         self.glb.materials.push(m);

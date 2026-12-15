@@ -116,3 +116,21 @@ pub struct Geometry {
     pub uv: Vec<[f32; 2]>,
     pub index: Vec<u32>,
 }
+
+impl Geometry {
+    /// The triangles of `index` with only the vertices they use.
+    pub fn subset(&self, index: &[u32]) -> Geometry {
+        let mut g = Geometry::default();
+        let mut at = std::collections::HashMap::new();
+        for &i in index {
+            let n = *at.entry(i).or_insert_with(|| {
+                g.pos.push(self.pos[i as usize]);
+                g.normal.push(self.normal[i as usize]);
+                g.uv.push(self.uv[i as usize]);
+                g.pos.len() as u32 - 1
+            });
+            g.index.push(n);
+        }
+        g
+    }
+}

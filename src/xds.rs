@@ -96,6 +96,55 @@ impl Image {
         self.rgba.chunks_exact(4).filter(|p| p[3] < 128).count() > self.w * self.h / 200
     }
 
+    /// The body texture's alpha says what the paint leaves alone: 0 painted, 255 badges and trim. False when the
+    /// texture holds no painted area to speak of, so its alpha means something else.
+    pub fn has_paint_mask(&self) -> bool {
+        let painted = self.rgba.chunks_exact(4).filter(|p| p[3] < 128).count();
+        painted > self.w * self.h / 10 && painted < self.w * self.h
+    }
+
+    pub fn inverted_alpha(&self) -> Image {
+        let mut i = self.clone();
+        i.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255 - p[3]);
+        i
+    }
+
+    /// Whether a triangle (texture coordinates) covers painted and unpainted texels, with a texel of margin.
+    pub fn paint_under(&self, uv: [[f32; 2]; 3]) -> (bool, bool) {
+        let (mut painted, mut kept) = (false, false);
+        let p = uv.map(|c| [c[0] * self.w as f32 - 0.5, c[1] * self.h as f32 - 0.5]);
+        let mut look = |x: f32, y: f32| {
+            let (x, y) = ((x as i64).rem_euclid(self.w as i64) as usize, (y as i64).rem_euclid(self.h as i64) as usize);
+            if self.rgba[(y * self.w + x) * 4 + 3] < 128 { painted = true } else { kept = true }
+        };
+        let range = |a: usize| {
+            let lo = p.iter().map(|v| v[a]).fold(f32::MAX, f32::min).floor();
+            let hi = p.iter().map(|v| v[a]).fold(f32::MIN, f32::max).ceil();
+            (lo, hi.min(lo + 4096.0))
+        };
+        let edge = |a: [f32; 2], b: [f32; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = (dx * dx + dy * dy).sqrt().max(1e-6);
+            (dy / l, -dx / l, (dx * a[1] - dy * a[0]) / l)
+        };
+        let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+        let edges = [edge(p[0], p[1]), edge(p[1], p[2]), edge(p[2], p[0])];
+        let side = if area > 0.0 { -1.0 } else { 1.0 };
+        let ((x0, x1), (y0, y1)) = (range(0), range(1));
+        let mut y = y0;
+        while y <= y1 {
+            let mut x = x0;
+            while x <= x1 {
+                if edges.iter().all(|e| (e.0 * x + e.1 * y + e.2) * side > -1.0) {
+                    look(x, y);
+                }
+                x += 1.0;
+            }
+            y += 1.0;
+        }
+        (painted, kept)
+    }
+
     pub fn png(&self, alpha: bool) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut e = png::Encoder::new(&mut out, self.w as u32, self.h as u32);
@@ -175,4 +224,24 @@ fn ramp(b: &[u8]) -> [u8; 16] {
     }
     let bits = (0..6).fold(0u64, |s, i| s | (b[2 + i] as u64) << (8 * i));
     std::array::from_fn(|i| v[(bits >> (i * 3) & 7) as usize] as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_mask() {
+        // left half painted, right half trim
+        let rgba = (0..64 * 64).flat_map(|i| [255, 255, 255, if i % 64 < 32 { 0 } else { 255 }]).collect();
+        let i = Image { w: 64, h: 64, rgba };
+        assert!(i.has_paint_mask());
+        for wound in [[0, 1, 2], [0, 2, 1]] {
+            let t = |p: [[f32; 2]; 3]| i.paint_under(wound.map(|k| p[k]));
+            assert_eq!(t([[0.1, 0.1], [0.4, 0.1], [0.1, 0.9]]), (true, false));
+            assert_eq!(t([[0.6, 0.1], [0.9, 0.1], [0.6, 0.9]]), (false, true));
+            assert_eq!(t([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]), (true, true));
+            assert_eq!(t([[1.1, -0.9], [1.4, -0.9], [1.1, -0.1]]), (true, false));
+        }
+    }
 }
