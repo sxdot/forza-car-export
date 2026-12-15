@@ -278,17 +278,17 @@ impl Library {
             let center = [side * (d.track_outer[axle] - width) / 2.0, radius - d.ride_height[axle], d.center_z + if axle == 0 { -d.wheelbase } else { d.wheelbase } / 2.0];
             let (mx, sx) = ((tire_r.1 + tire_r.2) / 2.0, width / (tire_r.2 - tire_r.1).max(0.01));
             // Modelled with the outer face at -X (every FM2 and Horizon wheel), the left side of the car;
-            // the right side is its mirror image.
+            // the right side is the same wheel turned round, so logos stay readable.
             let shape = |v: &Vertex| {
                 let r = (v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt();
                 let to = if r <= rim1.0 { r * rim / rim1.0 } else { rim + (r - rim1.0) * (radius - rim) / (tire_r.0 - rim1.0).max(0.001) };
                 let k = if r > 1e-5 { to / r } else { 1.0 };
-                let p = [(v.pos[0] - mx) * sx * -side + center[0], v.pos[1] * k + center[1], v.pos[2] * k + center[2]];
-                let n = norm([v.normal[0] / sx * -side, v.normal[1], v.normal[2]]);
+                let p = [(v.pos[0] - mx) * sx * -side + center[0], v.pos[1] * k + center[1], v.pos[2] * k * -side + center[2]];
+                let n = norm([v.normal[0] / sx * -side, v.normal[1], v.normal[2] * -side]);
                 (frame(p), [-n[0], n[1], -n[2]])
             };
-            b.part(&format!("rim_{tag}"), rim_part, rim_lod, &zip, Place::Wheel(rim_lod), &shape, side > 0.0, &|m| !is_tire(m));
-            b.part(&format!("tire_{tag}"), part, tire_lod, &zip, Place::Wheel(tire_lod), &shape, side > 0.0, &|m| is_tire(m));
+            b.part(&format!("rim_{tag}"), rim_part, rim_lod, &zip, Place::Wheel(rim_lod), &shape, false, &|m| !is_tire(m));
+            b.part(&format!("tire_{tag}"), part, tire_lod, &zip, Place::Wheel(tire_lod), &shape, false, &|m| is_tire(m));
             if !with_brakes {
                 continue;
             }
