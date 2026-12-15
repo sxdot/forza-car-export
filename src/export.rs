@@ -558,7 +558,16 @@ impl Builder<'_> {
             }
         }
         [(Layer::Whole, &paint), (Layer::Trim, &trim), (Layer::PaintCut, &both), (Layer::TrimCut, &both)]
-            .into_iter().filter(|(_, i)| !i.is_empty()).map(|(l, i)| (l, g.subset(i))).collect()
+            .into_iter().filter(|(_, i)| !i.is_empty()).map(|(l, i)| {
+                let mut g = g.subset(i);
+                if l == Layer::TrimCut {
+                    // a hair above the paint: ray tracers (Blender's Cycles) skip one of two surfaces in the same place
+                    for (p, n) in g.pos.iter_mut().zip(&g.normal) {
+                        (0..3).for_each(|a| p[a] += n[a] * 0.0003);
+                    }
+                }
+                (l, g)
+            }).collect()
     }
 
     /// The first texture there is for a material, in the car's paint: (file without extension, picture).
@@ -611,7 +620,9 @@ impl Builder<'_> {
             if layer == Layer::PaintCut {
                 img = img.inverted_alpha();
             }
-            let cut = layered || (cut_ok && img.has_cutout());
+            // badges are patches over the paint, clear round the lettering
+            let decal = name.to_lowercase().starts_with("badge") && img.has_paint_mask();
+            let cut = layered || decal || (cut_ok && img.has_cutout());
             if let Ok(png) = img.png(cut) {
                 tex = Some((file + if layered { layer.suffix() } else { "" }, png, cut));
             }
