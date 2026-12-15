@@ -1,0 +1,471 @@
+//! Finds the cars in the opened game files and puts one together: body, cockpit, wheels on their axles.
+use crate::carbin::{norm, Game, Kind, Model, Part, Vertex};
+use crate::db::{self, CarData};
+use crate::glb::{Geometry, Glb};
+use crate::material::{self, Look, Place};
+use crate::vfs::Files;
+use crate::xds::Image;
+use crate::zip::Zip;
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Options {
+    /// Level of detail: 0 is the closest (FM2 starts at 1).
+    pub lod: u32,
+    /// Body kit: "stock", "race", or a kit letter.
+    pub variant: String,
+    pub wheels: bool,
+    pub interior: bool,
+    /// Keep the game's material names instead of the Revisited games' role names.
+    pub raw_names: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { lod: 0, variant: "stock".into(), wheels: true, interior: true, raw_names: false }
+    }
+}
+
+pub struct Library {
+    pub files: Files,
+    pub cars: Vec<Car>,
+    data: HashMap<String, CarData>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct Car {
+    key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub path: PathBuf,
+    pub game: String,
+    pub lod: u32,
+    pub parts: usize,
+    pub triangles: usize,
+    pub size: [f32; 3],
+    pub wheelbase: f32,
+    pub kits: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Library {
+    pub fn open(paths: &[PathBuf]) -> Result<Library> {
+        let files = Files::open(paths)?;
+        let mut notes = files.notes.clone();
+        let data = db::load_all(&files, &mut notes);
+        let mut cars: Vec<Car> = files
+            .list(|k| {
+                let Some((dir, f)) = k.rsplit_once('/') else { return false };
+                (dir == "cars" || dir.ends_with("/cars")) && f.ends_with(".zip") && !dir.contains("audio")
+                    && !matches!(f, "shared.zip" | "driver.zip" | "appearancepresets.zip" | "nul_car_00.zip")
+            })
+            .into_iter()
+            .map(|(key, f)| Car { key, name: f[..f.len() - 4].to_string() })
+            .collect();
+        cars.sort_by_key(|c| c.name.to_lowercase());
+        if cars.is_empty() {
+            bail!("no cars found (looked for Media/cars/*.zip)");
+        }
+        if data.is_empty() {
+            notes.push("no gamedb.slt with car data: wheels cannot be placed".into());
+        }
+        Ok(Library { files, cars, data, notes })
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Car> {
+        self.cars.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn data(&self, car: &Car) -> Option<&CarData> {
+        self.data.get(&car.name.to_lowercase())
+    }
+
+    pub fn export(&self, car: &Car, out: &Path, opt: &Options) -> Result<Report> {
+        let zip = Zip::parse(self.files.read(&car.key).context("car file is gone")??)?;
+        let mut rep = Report::default();
+        let mut models: Vec<(Place, Model)> = Vec::new();
+        let mut brakes: Vec<(String, Model)> = Vec::new();
+        for e in &zip.entries {
+            let n = e.name.to_lowercase();
+            if !n.ends_with(".carbin") || n.contains("stripped_") || n.contains('/') {
+                continue;
+            }
+            let m = match zip.read(e).and_then(|d| Model::parse(&d)) {
+                Ok(m) => m,
+                Err(x) => {
+                    rep.warnings.push(format!("{}: {x:#}", e.name));
+                    continue;
+                }
+            };
+            if m.kind == Kind::Brake {
+                if let Some(c) = ["lf", "rf", "lr", "rr"].iter().find(|c| n.contains(&format!("{c}_lod0"))) {
+                    brakes.push((c.to_string(), m));
+                }
+            } else if m.kind == Kind::Body {
+                let place = if n.contains("_cockpit") { Place::Cockpit } else if n.contains("_lod0") { Place::Lod0 } else { Place::Main };
+                models.push((place, m));
+            }
+        }
+        let game = models.first().context("no readable car model in the zip")?.1.game;
+        rep.game = game.name().into();
+        let has0 = models.iter().any(|(p, _)| *p == Place::Lod0);
+        let lod = if opt.lod == 0 && !has0 { 1 } else { opt.lod };
+        rep.lod = lod;
+        // the close-up files first, then whatever only the main file has
+        models.sort_by_key(|(p, _)| match p { Place::Lod0 => 0, Place::Cockpit => 1, _ => 2 });
+        let mut chosen: Vec<(Place, &Part, u32)> = Vec::new();
+        let mut have = HashSet::new();
+        for (place, m) in &models {
+            if lod > 0 && *place != Place::Main {
+                continue;
+            }
+            let want = if *place == Place::Main { lod.max(1) } else { 0 };
+            for p in &m.parts {
+                let lods: BTreeSet<u32> = p.meshes.iter().filter(|m| !m.tris.is_empty()).map(|m| m.lod).collect();
+                let Some(l) = lods.iter().copied().filter(|l| *l <= want).max().filter(|l| *l == want) else { continue };
+                if p.name.eq_ignore_ascii_case("wheel") || !have.insert(p.name.to_lowercase()) {
+                    continue;
+                }
+                chosen.push((*place, p, l));
+            }
+        }
+        rep.kits = kits(chosen.iter().map(|c| c.1.name.as_str()));
+        let keep = pick_variant(chosen.iter().map(|c| c.1.name.as_str()).collect(), &opt.variant);
+        chosen.retain(|c| keep.contains(&c.1.name) && !gauge_copy(&c.1.name) && (opt.interior || !interior_part(&c.1.name)));
+        if chosen.is_empty() {
+            bail!("the car has no geometry at LOD {lod}");
+        }
+
+        let data = self.data(car);
+        let placed = data.filter(|d| d.wheelbase > 0.5 && d.track_outer[0] > 0.5 && d.tire[0][2] > 5.0);
+        // Game frame: +Y up, nose at -Z. glTF for the Revisited games: nose at +Z, ground at 0, origin mid-wheelbase.
+        let (cz, ground) = placed.map_or((0.0, 0.0), |d| (d.center_z, -(d.ride_height[0] + d.ride_height[1]) / 2.0));
+        let frame = |p: [f32; 3]| [-p[0], p[1] - ground, -(p[2] - cz)];
+        let turn = |n: [f32; 3]| [-n[0], n[1], -n[2]];
+
+        let mut b = Builder { glb: Glb::new(), files: &self.files, game, mats: HashMap::new(), images: HashMap::new(), raw: opt.raw_names, lo: [f32::MAX; 3], hi: [f32::MIN; 3], tris: 0 };
+        for (place, part, l) in &chosen {
+            b.part(&part.name, part, *l, &zip, *place, &|v| (frame(v.pos), turn(v.normal)), false, &|_| true);
+        }
+        rep.parts = chosen.len();
+        if opt.wheels {
+            match placed {
+                Some(d) => {
+                    if let Err(e) = self.wheels(car, d, &mut b, &brakes, &zip, lod, &frame) {
+                        rep.warnings.push(format!("wheels: {e:#}"));
+                    }
+                }
+                None => rep.warnings.push("wheels left out: the game database has no measurements for this car".into()),
+            }
+        }
+        rep.size = [0, 1, 2].map(|i| b.hi[i] - b.lo[i]);
+        rep.triangles = b.tris;
+        rep.wheelbase = placed.map_or(0.0, |d| d.wheelbase);
+        let extras = json!({"source": game.name(), "car": car.name, "lod": lod, "variant": opt.variant, "wheelbase_m": rep.wheelbase,
+            "note": "Extracted from a game disc for personal use. The model belongs to the game's owners."});
+        let bytes = b.glb.finish(&car.name, extras)?;
+        std::fs::create_dir_all(out)?;
+        rep.path = out.join(format!("{}.glb", car.name));
+        std::fs::write(&rep.path, bytes).with_context(|| format!("writing {}", rep.path.display()))?;
+        Ok(rep)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wheels(&self, car: &Car, d: &CarData, b: &mut Builder, brakes: &[(String, Model)], car_zip: &Zip, lod: u32, frame: &dyn Fn([f32; 3]) -> [f32; 3]) -> Result<()> {
+        let name = d.wheel.clone().unwrap_or_else(|| car.name.clone());
+        let raw = self.files.read(&format!("wheels/{name}.zip")).with_context(|| format!("wheels/{name}.zip is not on the disc"))??;
+        let zip = Zip::parse(raw)?;
+        let e = zip.entries.iter().find(|e| e.name.to_lowercase().ends_with(".carbin") && !e.name.to_lowercase().contains("stripped")).context("no wheel model")?;
+        let model = Model::parse(&zip.read(e)?)?;
+        let part = model.parts.iter().find(|p| p.name.eq_ignore_ascii_case("wheel")).or(model.parts.first()).context("empty wheel model")?;
+        let lods: BTreeSet<u32> = part.meshes.iter().map(|m| m.lod).collect();
+        let rim_lod = if lods.contains(&lod) { lod } else { *lods.iter().find(|l| **l >= 1).unwrap_or(&1) };
+        let tire_lod = rim_lod.max(1);
+        let is_tire = |m: &str| material::look(m) == Look::Tire;
+        // the tyre as modelled, and the rim inside it
+        let tire_r = reach(part, tire_lod, &|m| is_tire(m), None).or_else(|| reach(part, tire_lod, &|m| !material::hidden(m), None)).unwrap_or((0.3, -0.1, 0.1));
+        let rim1 = reach(part, tire_lod, &|m| !is_tire(m) && !material::hidden(m), None).unwrap_or(tire_r);
+        // LOD 0 rims are stored at a 15 inch reference with a morph to the largest size
+        let mut close = None;
+        if rim_lod == 0 && part.morph0.len() == part.verts0.len() && !part.morph0.is_empty() {
+            let a = reach(part, 0, &|m| !material::hidden(m), None).map_or(0.0, |r| r.0);
+            let c = reach(part, 0, &|m| !material::hidden(m), Some(&part.morph0)).map_or(0.0, |r| r.0);
+            if c > a + 0.005 {
+                let t = (rim1.0 - a) / (c - a);
+                let mut p = clone_shape(part);
+                for (v, m) in p.verts0.iter_mut().zip(&part.morph0) {
+                    for i in 0..3 {
+                        v.pos[i] += (m[i] - v.pos[i]) * t;
+                    }
+                }
+                close = Some(p);
+            }
+        }
+        let rim_part = close.as_ref().unwrap_or(part);
+        for (axle, side, tag) in [(0, -1.0f32, "FL"), (0, 1.0, "FR"), (1, -1.0, "RL"), (1, 1.0, "RR")] {
+            let width = d.tire[axle][0] / 1000.0;
+            let radius = d.tire_radius(axle);
+            let rim = (d.tire[axle][2] * 0.0127 + 0.018).min(radius * 0.97);
+            let center = [side * (d.track_outer[axle] - width) / 2.0, radius - d.ride_height[axle], d.center_z + if axle == 0 { -d.wheelbase } else { d.wheelbase } / 2.0];
+            let (mx, sx) = ((tire_r.1 + tire_r.2) / 2.0, width / (tire_r.2 - tire_r.1).max(0.01));
+            // Modelled with the outer face at +X, the right side of the car; the left side is its mirror image.
+            let shape = |v: &Vertex| {
+                let r = (v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt();
+                let to = if r <= rim1.0 { r * rim / rim1.0 } else { rim + (r - rim1.0) * (radius - rim) / (tire_r.0 - rim1.0).max(0.001) };
+                let k = if r > 1e-5 { to / r } else { 1.0 };
+                let p = [(v.pos[0] - mx) * sx * side + center[0], v.pos[1] * k + center[1], v.pos[2] * k + center[2]];
+                let n = norm([v.normal[0] / sx * side, v.normal[1], v.normal[2]]);
+                (frame(p), [-n[0], n[1], -n[2]])
+            };
+            b.part(&format!("rim_{tag}"), rim_part, rim_lod, &zip, Place::Wheel(rim_lod), &shape, side < 0.0, &|m| !is_tire(m));
+            b.part(&format!("tire_{tag}"), part, tire_lod, &zip, Place::Wheel(tire_lod), &shape, side < 0.0, &|m| is_tire(m));
+            let corner = ["lf", "rf", "lr", "rr"][axle * 2 + (side > 0.0) as usize];
+            for (_, m) in brakes.iter().filter(|(c, _)| c == corner) {
+                for p in &m.parts {
+                    let kind = if p.name.to_lowercase().contains("caliper") { "caliper" } else { "brake_disc" };
+                    let put = |v: &Vertex| (frame([0, 1, 2].map(|i| v.pos[i] + center[i])), [-v.normal[0], v.normal[1], -v.normal[2]]);
+                    b.part(&format!("{kind}_{tag}"), p, 0, car_zip, Place::Brake, &put, false, &|_| true);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Largest radius and the x range of the vertices the wanted materials use.
+fn reach(p: &Part, lod: u32, want: &dyn Fn(&str) -> bool, other: Option<&[[f32; 3]]>) -> Option<(f32, f32, f32)> {
+    let buf = p.buffer(lod);
+    let mut r = (0.0f32, f32::MAX, f32::MIN);
+    for m in p.meshes.iter().filter(|m| m.lod == lod && want(&m.material)) {
+        for &i in m.tris.iter().flatten() {
+            let v = other.map_or(buf[i as usize].pos, |o| o[i as usize]);
+            r = (r.0.max((v[1] * v[1] + v[2] * v[2]).sqrt()), r.1.min(v[0]), r.2.max(v[0]));
+        }
+    }
+    (r.0 > 0.0).then_some(r)
+}
+
+fn clone_shape(p: &Part) -> Part {
+    let meshes = p.meshes.iter().filter(|m| m.lod == 0)
+        .map(|m| crate::carbin::Mesh { material: m.material.clone(), lod: 0, tris: m.tris.clone(), uv: m.uv }).collect();
+    Part { name: p.name.clone(), origin: p.origin, verts: vec![], verts0: p.verts0.clone(), morph0: vec![], meshes }
+}
+
+// --------------------------------------------------------------------------------------------- part choice
+
+/// `bumperFrace` -> (`bumperF`, `race`), `skirtLb` -> (`skirtL`, `b`).
+fn split_variant(n: &str) -> Option<(&str, &str)> {
+    if let Some(b) = n.strip_suffix("race") {
+        return (!b.is_empty()).then_some((b, "race"));
+    }
+    let c = n.chars().last()?;
+    (c.is_ascii_lowercase() && n.len() > 1).then(|| n.split_at(n.len() - 1))
+}
+
+/// Part name -> (family, suffix) for the parts that belong to a body kit family.
+fn families<'a>(names: &[&'a str]) -> BTreeMap<&'a str, (String, &'a str)> {
+    let lower: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    names.iter().filter_map(|n| {
+        let (base, suffix) = split_variant(n)?;
+        // a family needs its stock part, or a race part
+        let stock = lower.contains(&format!("{}a", base.to_lowercase()));
+        let others = lower.iter().any(|o| o != &n.to_lowercase() && o.strip_prefix(&base.to_lowercase()).is_some_and(|s| s == "race" || (s.len() == 1 && s != "a")));
+        (suffix == "race" || (stock && (suffix != "a" || others))).then(|| (*n, (base.to_lowercase(), suffix)))
+    }).collect()
+}
+
+fn kits<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<&str> = names.collect();
+    let set: BTreeSet<String> = families(&names).values().filter(|f| f.1 != "a").map(|f| f.1.to_string()).collect();
+    set.into_iter().collect()
+}
+
+fn pick_variant(names: Vec<&str>, want: &str) -> HashSet<String> {
+    let want = if want.eq_ignore_ascii_case("stock") { "a".to_string() } else { want.to_lowercase() };
+    let fam = families(&names);
+    names.iter().filter(|n| match fam.get(*n) {
+        None => true,
+        Some((base, suffix)) => {
+            let there = fam.values().any(|(b, s)| b == base && *s == want);
+            *suffix == if there { want.as_str() } else { "a" }
+        }
+    }).map(|n| n.to_string()).collect()
+}
+
+/// speed_min / _mid / _max mark a needle's travel: keep the first only.
+fn gauge_copy(n: &str) -> bool {
+    let n = n.to_lowercase();
+    n.ends_with("_mid") || n.ends_with("_max")
+}
+
+fn interior_part(n: &str) -> bool {
+    let n = n.to_lowercase();
+    n.starts_with("interior") || n.starts_with("seat") || n.starts_with("steering") || n.starts_with("cage") || n.ends_with("_min")
+}
+
+// --------------------------------------------------------------------------------------------- meshes and materials
+
+struct Builder<'a> {
+    glb: Glb,
+    files: &'a Files,
+    game: Game,
+    mats: HashMap<(String, Place2), usize>,
+    images: HashMap<String, Option<Image>>,
+    raw: bool,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    tris: usize,
+}
+
+/// The material set a place uses.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Place2 {
+    Main,
+    Close,
+    Cockpit,
+    Wheel,
+    WheelClose,
+}
+
+impl Builder<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn part(&mut self, name: &str, p: &Part, lod: u32, zip: &Zip, place: Place, map: &dyn Fn(&Vertex) -> ([f32; 3], [f32; 3]), flip: bool, want: &dyn Fn(&str) -> bool) {
+        let buf = p.buffer(lod);
+        let mut groups: BTreeMap<String, Geometry> = BTreeMap::new();
+        for m in p.meshes.iter().filter(|m| m.lod == lod && !m.tris.is_empty() && !material::hidden(&m.material) && want(&m.material)) {
+            let g = groups.entry(m.material.clone()).or_default();
+            let mut seen: HashMap<u32, u32> = HashMap::new();
+            for t in &m.tris {
+                let mut t = *t;
+                if flip {
+                    t.swap(1, 2);
+                }
+                for i in t {
+                    let at = *seen.entry(i).or_insert_with(|| {
+                        let v = &buf[i as usize];
+                        let (pos, normal) = map(v);
+                        for a in 0..3 {
+                            self.lo[a] = self.lo[a].min(pos[a]);
+                            self.hi[a] = self.hi[a].max(pos[a]);
+                        }
+                        g.pos.push(pos);
+                        g.normal.push(normal);
+                        g.uv.push([v.uv[0][0] * m.uv[0][1] + m.uv[0][0], v.uv[0][1] * m.uv[0][3] + m.uv[0][2]]);
+                        g.pos.len() as u32 - 1
+                    });
+                    g.index.push(at);
+                }
+            }
+        }
+        let mut prims: Vec<Value> = Vec::new();
+        for (mat, g) in &groups {
+            let id = self.material(mat, zip, place);
+            self.tris += g.index.len() / 3;
+            prims.push(self.glb.primitive(g, id));
+        }
+        if !prims.is_empty() {
+            self.glb.node(name, prims);
+        }
+    }
+
+    fn image(&mut self, file: &str, shared: bool, zip: &Zip) -> Option<&Image> {
+        let key = format!("{}{file}", if shared { "shared/" } else if zip.find("wheel.xds").is_some() { "wheel/" } else { "" });
+        if !self.images.contains_key(&key) {
+            let raw = if shared {
+                // FM2, FM3: a loose folder; FM4, Horizon: Shared.zip
+                self.files.read(&format!("cars/shared/{file}")).and_then(Result::ok).or_else(|| {
+                    let z = Zip::parse(self.files.read("cars/shared.zip")?.ok()?).ok()?;
+                    let e = z.find(file)?;
+                    z.read(e).ok()
+                })
+            } else {
+                zip.find(file).and_then(|e| zip.read(e).ok())
+            };
+            self.images.insert(key.clone(), raw.and_then(|d| Image::from_xds(&d).ok()));
+        }
+        self.images[&key].as_ref()
+    }
+
+    fn material(&mut self, name: &str, zip: &Zip, place: Place) -> usize {
+        let set = match place {
+            Place::Main => Place2::Main,
+            Place::Lod0 | Place::Brake => Place2::Close,
+            Place::Cockpit => Place2::Cockpit,
+            Place::Wheel(0) => Place2::WheelClose,
+            Place::Wheel(_) => Place2::Wheel,
+        };
+        if let Some(i) = self.mats.get(&(name.to_string(), set)) {
+            return *i;
+        }
+        let look = material::look(name);
+        let cut_ok = look == Look::Grille || name.eq_ignore_ascii_case("badge2");
+        let mut tex = None;
+        for (file, shared) in material::textures(name, self.game, place) {
+            if let Some(img) = self.image(&file, shared, zip).cloned() {
+                let cut = cut_ok && img.has_cutout();
+                if let Ok(png) = img.png(cut) {
+                    tex = Some((file.trim_end_matches(".xds").to_string(), png, cut));
+                }
+                break;
+            }
+        }
+        let (color, metallic, rough) = material::surface(look, name, tex.is_some());
+        let mut out = if self.raw { name.to_string() } else { material::role_name(name) };
+        if matches!(place, Place::Wheel(_)) && !out.contains("rim") && !out.contains("tire") {
+            out = format!("{out}_rim");
+        }
+        if set == Place2::Cockpit {
+            out += "_cockpit";
+        }
+        let mut m = json!({"name": out, "extras": {"forza_material": name},
+            "pbrMetallicRoughness": {"baseColorFactor": color, "metallicFactor": metallic, "roughnessFactor": rough}});
+        if color[3] < 1.0 {
+            m["alphaMode"] = json!("BLEND");
+        }
+        if let Some((file, png, cut)) = tex {
+            let key = format!("{file}{}", if cut { "_alpha" } else { "" });
+            let t = match self.mats.get(&(format!("tex:{key}"), set)) {
+                Some(t) => *t,
+                None => {
+                    let t = self.glb.texture(&key, &png);
+                    self.mats.insert((format!("tex:{key}"), set), t);
+                    t
+                }
+            };
+            m["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": t});
+            if cut {
+                m["alphaMode"] = json!("MASK");
+                m["doubleSided"] = json!(true);
+            }
+        }
+        self.glb.materials.push(m);
+        let i = self.glb.materials.len() - 1;
+        self.mats.insert((name.to_string(), set), i);
+        i
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variants() {
+        let n = vec!["body", "bumperFa", "bumperFb", "bumperFrace", "wingrace", "hooda", "trunk", "glassLF", "skirtLa", "skirtLc"];
+        let s = pick_variant(n.clone(), "stock");
+        for p in ["body", "bumperFa", "hooda", "trunk", "glassLF", "skirtLa"] {
+            assert!(s.contains(p), "{p}");
+        }
+        assert_eq!(s.len(), 6);
+        let r = pick_variant(n.clone(), "race");
+        assert!(r.contains("bumperFrace") && r.contains("wingrace") && r.contains("skirtLa") && !r.contains("bumperFa"));
+        assert_eq!(kits(n.into_iter()), ["b", "c", "race"]);
+    }
+}

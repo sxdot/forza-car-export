@@ -1,38 +1,139 @@
 mod carbin;
+mod db;
+mod export;
+mod glb;
+mod material;
 mod rd;
+mod vfs;
+mod xds;
 mod zip;
-use std::collections::BTreeMap;
-fn main() -> anyhow::Result<()> {
-    let verbose = std::env::var("V").is_ok();
-    let (mut ok, mut bad) = (0, 0);
-    let mut mats: BTreeMap<String, usize> = BTreeMap::new();
-    for a in std::env::args().skip(1) {
-        let z = match zip::Zip::parse(std::fs::read(&a)?) { Ok(z) => z, Err(e) => { println!("{a}: {e}"); continue } };
-        for e in &z.entries {
-            let d = match z.read(e) { Ok(d) => d, Err(x) => { println!("{a}: {x:#}"); bad += 1; continue } };
-            if !e.name.to_lowercase().ends_with(".carbin") { continue }
-            match carbin::Model::parse(&d) {
-                Ok(m) => {
-                    ok += 1;
-                    if m.trailing != 0 { println!("{a} {}: {} trailing", e.name, m.trailing) }
-                    if e.name.starts_with("stripped") { continue }
-                    if verbose { println!("{} {:?} {:?} tire {:?}", e.name, m.game, m.kind, m.tire) }
-                    for p in &m.parts {
-                        let mut lods: BTreeMap<u32, usize> = BTreeMap::new();
-                        for s in &p.meshes { *lods.entry(s.lod).or_default() += s.tris.len(); *mats.entry(s.material.clone()).or_default() += s.tris.len(); }
-                        if verbose {
-                            let b = p.buffer(*lods.keys().next().unwrap_or(&0));
-                            let mut lo=[9f32;3]; let mut hi=[-9f32;3];
-                            for v in b { for k in 0..3 { lo[k]=lo[k].min(v.pos[k]); hi[k]=hi[k].max(v.pos[k]); } }
-                            println!("  {:22} org {:.3?} lo {:.2?} hi {:.2?} lods {:?} {}", p.name, p.origin, lo, hi, lods, p.meshes.iter().map(|m| m.material.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(","));
+
+use anyhow::{bail, Context, Result};
+use export::{Library, Options};
+use std::path::PathBuf;
+
+const HELP: &str = "\
+Forza Car Export: cars from the Xbox 360 Forza games to GLB
+
+  forza-car-export list   <source>...
+  forza-car-export export <source>... (--car NAME)... | --all  [-o FOLDER] [options]
+  forza-car-export check  <source>...      read every car and wheel, report problems
+
+<source>: a disc image (.iso), an extracted game folder, a DLC package or a car's .zip; several can be given.
+
+  --lod N          level of detail: 0 closest (default; FM2 starts at 1) to 5
+  --kit NAME       body kit: stock (default), race, b, c... (an export lists what the car has)
+  --no-wheels      body only
+  --no-interior    leave out the seats, dashboard and roll cage
+  --raw-names      keep the game's material names (default: names GT3R / GT4R understand)
+";
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let command = args.next().unwrap_or_default();
+    let (mut sources, mut cars, mut all, mut out) = (Vec::<PathBuf>::new(), Vec::new(), false, PathBuf::from("."));
+    let mut opt = Options::default();
+    while let Some(a) = args.next() {
+        let mut value = || args.next().with_context(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--car" => cars.push(value()?),
+            "--all" => all = true,
+            "-o" | "--out" => out = value()?.into(),
+            "--lod" => opt.lod = value()?.parse().context("--lod needs a number")?,
+            "--kit" => opt.variant = value()?,
+            "--no-wheels" => opt.wheels = false,
+            "--no-interior" => opt.interior = false,
+            "--raw-names" => opt.raw_names = true,
+            x if x.starts_with("--") => bail!("unknown option {x}\n\n{HELP}"),
+            x => sources.push(x.into()),
+        }
+    }
+    if sources.is_empty() || !matches!(command.as_str(), "list" | "export" | "check") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    let lib = Library::open(&sources)?;
+    for n in &lib.notes {
+        eprintln!("note: {n}");
+    }
+    match command.as_str() {
+        "list" => {
+            for c in &lib.cars {
+                match lib.data(c) {
+                    Some(d) => println!("{:40} {}", c.name, d.year),
+                    None => println!("{}", c.name),
+                }
+            }
+            eprintln!("{} cars", lib.cars.len());
+        }
+        "check" => check(&lib)?,
+        _ => {
+            let list: Vec<_> = if all {
+                lib.cars.iter().collect()
+            } else {
+                if cars.is_empty() {
+                    bail!("give --car NAME (see: forza-car-export list) or --all");
+                }
+                cars.iter().map(|n| lib.find(n).with_context(|| format!("no car named {n}"))).collect::<Result<_>>()?
+            };
+            let mut failed = 0;
+            for c in list {
+                match lib.export(c, &out, &opt) {
+                    Ok(r) => {
+                        println!("{}: {} LOD {}, {} parts, {} triangles, {:.2} x {:.2} x {:.2} m, wheelbase {:.3} m{}", r.path.display(), r.game, r.lod,
+                            r.parts, r.triangles, r.size[2], r.size[0], r.size[1], r.wheelbase,
+                            if r.kits.is_empty() { String::new() } else { format!(", kits: {}", r.kits.join(" ")) });
+                        for w in r.warnings {
+                            println!("  warning: {w}");
                         }
                     }
+                    Err(e) => {
+                        failed += 1;
+                        println!("{}: FAILED: {e:#}", c.name);
+                    }
                 }
-                Err(x) => { bad += 1; println!("{a} {}: {x:#}", e.name) }
+            }
+            if failed > 0 {
+                bail!("{failed} cars failed");
             }
         }
     }
-    println!("ok {ok} bad {bad}");
-    println!("{mats:?}");
+    Ok(())
+}
+
+fn check(lib: &Library) -> Result<()> {
+    let (mut ok, mut bad) = (0, 0);
+    for (k, _) in lib.files.list(|k| k.ends_with(".zip") && (k.contains("cars/") || k.contains("wheels/")) && !k.contains("audio")) {
+        let Some(Ok(d)) = lib.files.read(&k) else { continue };
+        let z = match zip::Zip::parse(d) {
+            Ok(z) => z,
+            Err(e) => {
+                bad += 1;
+                println!("{k}: {e:#}");
+                continue;
+            }
+        };
+        for e in z.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".carbin")) {
+            match z.read(e).and_then(|d| carbin::Model::parse(&d)) {
+                Ok(m) if m.trailing == 0 => ok += 1,
+                Ok(m) => {
+                    bad += 1;
+                    println!("{k} {}: {} bytes not understood", e.name, m.trailing);
+                }
+                Err(x) => {
+                    bad += 1;
+                    println!("{k} {}: {x:#}", e.name);
+                }
+            }
+        }
+    }
+    println!("{ok} models read, {bad} problems");
     Ok(())
 }
