@@ -3,7 +3,28 @@
 Exports cars from the Xbox 360 Forza games (Motorsport 2, 3, 4, Horizon 1, 2) to GLB, as source models for
 GT3 Revisited and GT4 Revisited car mods. Written in Rust for Linux, Windows and macOS. Needs no Xbox SDK files.
 
-Work in progress. No game data is included: you need your own copy of the games.
+No game data is included: you need your own copy of the games. The models belong to the games' owners; do not share them.
+
+## Use
+
+Start `forza-car-export` for the window: open a disc image (.iso) or a game folder, tick cars, Export. Or:
+
+```
+forza-car-export list   "Forza Motorsport 2.iso"
+forza-car-export export "Forza Motorsport 2.iso" --car fer_f40_87 -o out [--kit race] [--lod 1] [--no-interior]
+```
+
+Each GLB holds the whole car: one object per part, wheels in place (`rim_FL`, `tire_FL`...), textures embedded, metres,
+ground at 0, nose at +Z (`front = "-y"` for carkit). Paint is plain white. Materials get names whose words GT3R and GT4R
+read as roles (`paint_`, `glass_`, `tail_`...); the game's own name is in the material's extras.
+
+## Tested
+
+| Game | State |
+| --- | --- |
+| Forza Motorsport 2 | disc image: all 310 cars export; 4 looked at in Blender. 3 aftermarket wheels do not read. No brakes yet |
+| Forza Horizon | extracted folder: 7 cars exported, not looked at yet |
+| Motorsport 3, 4, Horizon 2, DLC packages | written from the format notes, never run on real files |
 
 Builds run on GitHub Actions only, with `sccache` as the compiler cache: Linux on every push, Windows and macOS on a
 `v*` tag or a manual run with "all platforms" ticked.
