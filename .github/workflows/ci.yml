@@ -1,0 +1,62 @@
+name: CI
+# Linux on every push. Windows and macOS on a version tag, or by hand with "all platforms" ticked.
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: Also build Windows and macOS
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'        # sccache cannot cache incremental builds
+  RUSTC_WRAPPER: sccache        # compiler cache for Rust (ccache has no rustc support)
+  SCCACHE_GHA_ENABLED: 'true'   # kept in the GitHub Actions cache
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Compiler cache statistics
+        if: always()
+        run: sccache --show-stats
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forza-car-export-linux-x86_64
+          path: target/release/forza-car-export
+
+  desktop:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.all_platforms
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x86_64, bin: forza-car-export.exe }
+          - { os: macos-latest, name: macos-arm64, bin: forza-car-export }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Compiler cache statistics
+        if: always()
+        run: sccache --show-stats
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forza-car-export-${{ matrix.name }}
+          path: target/release/${{ matrix.bin }}

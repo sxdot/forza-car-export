@@ -1,0 +1,18 @@
+[package]
+name = "forza-car-export"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Exports cars from the Xbox 360 Forza games to glTF (GLB)"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+lzxd = "0.2"
+png = "0.17"
+serde_json = "1"
+roxmltree = "0.20"
+
+[profile.release]
+opt-level = 3
+strip = true
