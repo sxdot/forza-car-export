@@ -22,7 +22,8 @@ Forza Car Export: cars from the Xbox 360 Forza games to GLB
   forza-car-export export <source>... (--car NAME)... | --all  [-o FOLDER] [options]
   forza-car-export check  <source>...      read every car and wheel, report problems
 
-<source>: a disc image (.iso), an extracted game folder, a DLC package or a car's .zip; several can be given.
+<source>: a disc image (.iso), an extracted game folder, a DLC package or a car's .zip; several can be given,
+          also of different games (cars then end in _fm4, _fh1...; Motorsport 2 has no ending).
 
   --lod N          level of detail: 0 closest (default; FM2 starts at 1) to 5
   --kit NAME       body kit: stock (default), race, b, c... (an export lists what the car has)
@@ -77,8 +78,8 @@ fn run() -> Result<()> {
         "list" => {
             for c in &lib.cars {
                 match lib.data(c) {
-                    Some(d) => println!("{:40} {} {}", c.name, c.make(), d.year),
-                    None => println!("{}", c.name),
+                    Some(d) => println!("{:40} {} {} {}", c.id, c.game, d.year, c.make()),
+                    None => println!("{:40} {}", c.id, c.game),
                 }
             }
             eprintln!("{} cars", lib.cars.len());
@@ -109,7 +110,7 @@ fn run() -> Result<()> {
                     }
                     Err(e) => {
                         failed += 1;
-                        println!("{}: FAILED: {e:#}", c.name);
+                        println!("{}: FAILED: {e:#}", c.id);
                     }
                 }
             }
@@ -123,29 +124,31 @@ fn run() -> Result<()> {
 
 fn check(lib: &Library) -> Result<()> {
     let (mut ok, mut bad) = (0, 0);
-    // zips, and the folders content packs use instead
-    let found = lib.files.list(|k| (k.ends_with(".zip") || k.ends_with(".carbin")) && (k.contains("cars/") || k.contains("wheels/")) && !k.contains("audio"));
-    let archives: std::collections::BTreeSet<String> = found.iter().filter_map(|(k, _)| k.strip_suffix(".zip").or_else(|| Some(k.rsplit_once('/')?.0))).map(String::from).collect();
-    for k in archives {
-        let Some(z) = lib.files.archive(&k) else { continue };
-        let z = match z {
-            Ok(z) => z,
-            Err(e) => {
-                bad += 1;
-                println!("{k}: {e:#}");
-                continue;
-            }
-        };
-        for e in z.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".carbin")) {
-            match z.read(e).and_then(|d| carbin::Model::parse(&d)) {
-                Ok(m) if m.trailing == 0 => ok += 1,
-                Ok(m) => {
+    for files in lib.sets.iter().map(|s| &s.files) {
+        // zips, and the folders content packs use instead
+        let found = files.list(|k| (k.ends_with(".zip") || k.ends_with(".carbin")) && (k.contains("cars/") || k.contains("wheels/")) && !k.contains("audio"));
+        let archives: std::collections::BTreeSet<String> = found.iter().filter_map(|(k, _)| k.strip_suffix(".zip").or_else(|| Some(k.rsplit_once('/')?.0))).map(String::from).collect();
+        for k in archives {
+            let Some(z) = files.archive(&k) else { continue };
+            let z = match z {
+                Ok(z) => z,
+                Err(e) => {
                     bad += 1;
-                    println!("{k} {}: {} bytes not understood", e.name, m.trailing);
+                    println!("{k}: {e:#}");
+                    continue;
                 }
-                Err(x) => {
-                    bad += 1;
-                    println!("{k} {}: {x:#}", e.name);
+            };
+            for e in z.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".carbin")) {
+                match z.read(e).and_then(|d| carbin::Model::parse(&d)) {
+                    Ok(m) if m.trailing == 0 => ok += 1,
+                    Ok(m) => {
+                        bad += 1;
+                        println!("{k} {}: {} bytes not understood", e.name, m.trailing);
+                    }
+                    Err(x) => {
+                        bad += 1;
+                        println!("{k} {}: {x:#}", e.name);
+                    }
                 }
             }
         }

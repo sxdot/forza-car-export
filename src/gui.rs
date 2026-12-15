@@ -285,13 +285,13 @@ impl eframe::App for App {
             };
             let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(String::from).collect();
             let shown: Vec<_> = lib.cars.iter().filter(|c| {
-                let t = format!("{} {} {}", c.name, c.make(), lib.data(c).map_or(0, |d| d.year)).to_lowercase();
+                let t = format!("{} {} {} {}", c.id, c.make(), c.game, lib.data(c).map_or(0, |d| d.year)).to_lowercase();
                 words.iter().all(|w| t.contains(w))
             }).collect();
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search: maker, model or year").desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search: maker, model, year or game (FM4)").desired_width(220.0));
                 if ui.button("Tick shown").clicked() {
-                    self.picked.extend(shown.iter().map(|c| c.name.clone()));
+                    self.picked.extend(shown.iter().map(|c| c.id.clone()));
                 }
                 if ui.button("Untick all").clicked() {
                     self.picked.clear();
@@ -302,17 +302,17 @@ impl eframe::App for App {
             let row = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row, shown.len(), |ui, range| {
                 for c in &shown[range] {
-                    let mut on = self.picked.contains(&c.name);
+                    let mut on = self.picked.contains(&c.id);
                     let year = lib.data(c).map_or(String::new(), |d| d.year.to_string());
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut on, &c.name).changed() {
+                        if ui.checkbox(&mut on, &c.id).changed() {
                             if on {
-                                self.picked.insert(c.name.clone());
+                                self.picked.insert(c.id.clone());
                             } else {
-                                self.picked.remove(&c.name);
+                                self.picked.remove(&c.id);
                             }
                         }
-                        ui.weak(format!("{} {year}", c.make()));
+                        ui.weak(format!("{} {year} · {}", c.make(), c.game));
                     });
                 }
             });

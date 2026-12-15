@@ -39,6 +39,20 @@ impl ReadAt for DiskFile {
     }
 }
 
+/// A file already in memory, e.g. a package that came inside a .zip.
+struct Memory(Vec<u8>);
+
+impl ReadAt for Memory {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<()> {
+        let d = self.0.get(off as usize..off as usize + buf.len()).context("the package is incomplete")?;
+        buf.copy_from_slice(d);
+        Ok(())
+    }
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+}
+
 type Source = Arc<dyn ReadAt>;
 
 #[derive(Clone)]
@@ -68,6 +82,8 @@ impl Loc {
 pub struct Files {
     map: BTreeMap<String, (String, Loc)>,
     pub notes: Vec<String>,
+    /// The Xbox title ID of the content packages in here.
+    package_title: Option<u32>,
 }
 
 /// Key of a file: lower case path after the last `media/`.
@@ -90,6 +106,20 @@ impl Files {
             f.add(p).with_context(|| format!("{}", p.display()))?;
         }
         Ok(f)
+    }
+
+    /// Which game these files belong to (its Xbox title ID), from the game's program or a content package.
+    pub fn title(&self) -> Option<u32> {
+        self.read("default.xex").and_then(Result::ok).and_then(|d| xex_title(&d)).or(self.package_title)
+    }
+
+    /// Adds the files of another source of the same game; what is here already stays.
+    pub fn merge(&mut self, other: Files) {
+        for (k, v) in other.map {
+            self.map.entry(k).or_insert(v);
+        }
+        self.notes.extend(other.notes);
+        self.package_title = self.package_title.or(other.package_title);
     }
 
     fn put(&mut self, path: &str, loc: Loc) {
@@ -132,6 +162,18 @@ impl Files {
                 self.add_zip_parsed(z);
                 return Ok(());
             }
+            // a download with the package inside: 4D530910/00000002/7C0F4C...
+            let mut found = false;
+            for e in z.entries.iter().filter(|e| !file_name(&e.name).contains('.') && !e.name.ends_with('/')) {
+                let d = z.read(e)?;
+                if d.len() > 0xA000 && d.first_chunk().is_some_and(is_magic) {
+                    self.add_stfs(Arc::new(Memory(d)))?;
+                    found = true;
+                }
+            }
+            if found {
+                return Ok(());
+            }
             let abs = std::fs::canonicalize(p)?;
             if let Some(media) = abs.parent().and_then(|d| d.parent()).filter(|m| m.join("wheels").is_dir() || m.join("Wheels").is_dir()) {
                 self.add(media)?;
@@ -161,6 +203,9 @@ impl Files {
 
     fn add_stfs(&mut self, src: Source) -> Result<()> {
         let t = Arc::new(Stfs::open(&*src)?);
+        let mut id = [0u8; 4];
+        src.read_at(0x360, &mut id)?;
+        self.package_title.get_or_insert(u32::from_be_bytes(id));
         for i in 0..t.entries.len() {
             if t.entries[i].folder {
                 continue;
@@ -270,6 +315,15 @@ impl Files {
         })?;
         Some(hit.1.read())
     }
+}
+
+/// The title ID in an Xbox 360 program's execution info (that header is never encrypted).
+fn xex_title(d: &[u8]) -> Option<u32> {
+    let word = |o: usize| (o + 4 <= d.len()).then(|| be32(d, o));
+    if !d.starts_with(b"XEX2") {
+        return None;
+    }
+    (0..word(20)?.min(256) as usize).map(|i| 24 + i * 8).find(|o| word(*o) == Some(0x40006)).and_then(|o| word(word(o + 4)? as usize + 12))
 }
 
 fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -487,5 +541,22 @@ impl ReadAt for Svod {
     }
     fn len(&self) -> u64 {
         self.files.iter().map(|f| f.1).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_of_a_program() {
+        let mut d = vec![0u8; 80];
+        d[..4].copy_from_slice(b"XEX2");
+        d[23] = 2;
+        d[24..32].copy_from_slice(&[0, 0, 0x10, 1, 0, 0, 0, 0]);
+        d[32..40].copy_from_slice(&[0, 4, 0, 6, 0, 0, 0, 48]);
+        d[60..64].copy_from_slice(&[0x4D, 0x53, 0x09, 0x10]);
+        assert_eq!(xex_title(&d), Some(0x4D53_0910));
+        assert_eq!(xex_title(&d[..62]), None);
     }
 }

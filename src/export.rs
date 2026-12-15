@@ -34,17 +34,49 @@ impl Default for Options {
     }
 }
 
-pub struct Library {
+/// One game's files: its disc and content packs. Games keep apart, because they use the same paths and database IDs.
+pub struct Set {
     pub files: Files,
-    pub cars: Vec<Car>,
     data: HashMap<String, CarData>,
+    title: Option<u32>,
+}
+
+pub struct Library {
+    pub sets: Vec<Set>,
+    pub cars: Vec<Car>,
     pub notes: Vec<String>,
 }
 
 #[derive(Clone)]
 pub struct Car {
     key: String,
-    pub name: String,
+    /// The game's own name for it.
+    name: String,
+    /// The name with the game, `fer_f40_87_fm4`: several games have the same cars. Forza Motorsport 2 has no ending.
+    pub id: String,
+    set: usize,
+    /// `FM2`, `FM4`...
+    pub game: &'static str,
+}
+
+/// Short name of the game a set of files is from: by its title ID, else by a car model in it.
+fn game_tag(title: Option<u32>, files: &Files, cars: &[(String, String)]) -> &'static str {
+    match title {
+        Some(0x4D53_07EA) => return "FM2",
+        Some(0x4D53_0910) => return "FM4",
+        Some(0x4D53_09C9) => return "FH1",
+        _ => {}
+    }
+    let model = cars.iter().take(5).find_map(|(key, _)| {
+        let z = files.archive(key)?.ok()?;
+        z.entries.iter().filter(|e| e.name.to_lowercase().ends_with(".carbin")).find_map(|e| Model::parse(&z.read(e).ok()?).ok())
+    });
+    match model.map(|m| m.game) {
+        Some(Game::Fm3) => "FM3",
+        Some(Game::Fm4) => "FM4",
+        Some(Game::Horizon) => "FH",
+        _ => "FM2",
+    }
 }
 
 const MAKES: &str = "acu Acura,alf Alfa Romeo,asc Ascari,ast Aston Martin,aud Audi,aus Austin,ben Bentley,bmw BMW,bug Bugatti,bui Buick,\
@@ -52,7 +84,9 @@ cad Cadillac,che Chevrolet,chr Chrysler,cit Citroen,dod Dodge,eag Eagle,fer Ferr
 hon Honda,hyu Hyundai,inf Infiniti,jag Jaguar,koe Koenigsegg,lam Lamborghini,lan Lancia,lex Lexus,lot Lotus,lr Land Rover,mas Maserati,\
 maz Mazda,mcl McLaren,mer Mercedes-Benz,min MINI,mit Mitsubishi,nis Nissan,nob Noble,ope Opel,pag Pagani,pan Panoz,peu Peugeot,ply Plymouth,\
 pon Pontiac,por Porsche,pro Proto,rad Radical,ren Renault,ruf RUF,saa Saab,sal Saleen,sat Saturn,sci Scion,sea SEAT,she Shelby,ssc SSC,\
-sub Subaru,toy Toyota,tvr TVR,ult Ultima,vau Vauxhall,vol Volvo,vw Volkswagen";
+sub Subaru,toy Toyota,tvr TVR,ult Ultima,vau Vauxhall,vol Volvo,vw Volkswagen,\
+ah Austin-Healey,amc AMC,ber Bertone,bun Bungie,del DeLorean,det De Tomaso,dev Devon,hol Holden,hum HUMMER,jee Jeep,jos Joss,kia Kia,mor Morgan,\
+mos Mosler,mrc Mercury,old Oldsmobile,ros Rossion,sma smart,spa Spada,spy Spyker,suz Suzuki,tes Tesla,wie Wiesmann";
 
 impl Car {
     /// The maker from the file name's prefix, e.g. `Toyota` for `toy_suprarz_98`.
@@ -84,56 +118,91 @@ fn loose_car(k: &str) -> Option<&str> {
     ((cars == "cars" || cars.ends_with("/cars")) && f.strip_suffix(".carbin") == Some(name)).then_some(dir)
 }
 
+/// (key, name) of every car in a game's files.
+fn car_list(files: &Files) -> Vec<(String, String)> {
+    let mut cars: Vec<(String, String)> = files
+        .list(|k| {
+            let Some((dir, f)) = k.rsplit_once('/') else { return false };
+            // FM4's *_slod.zip are second copies of cars that are in the list anyway, and the database does not know them
+            (dir == "cars" || dir.ends_with("/cars")) && f.ends_with(".zip") && !dir.contains("audio") && !f.ends_with("_slod.zip")
+                && !matches!(f, "shared.zip" | "driver.zip" | "appearancepresets.zip" | "nul_car_00.zip")
+        })
+        .into_iter()
+        .map(|(key, f)| (key[..key.len() - 4].to_string(), f[..f.len() - 4].to_string()))
+        .collect();
+    // content packs keep a car as a folder: cars/NAME/name.carbin
+    for (key, f) in files.list(|k| loose_car(k).is_some()) {
+        let dir = loose_car(&key).unwrap_or_default();
+        let name = f[..f.len() - 7].to_string();
+        if !cars.iter().any(|c| c.1.eq_ignore_ascii_case(&name)) {
+            cars.push((dir.to_string(), name));
+        }
+    }
+    cars
+}
+
 impl Library {
     pub fn open(paths: &[PathBuf]) -> Result<Library> {
-        let files = Files::open(paths)?;
-        let mut notes = files.notes.clone();
-        let data = db::load_all(&files, &mut notes);
-        let mut cars: Vec<Car> = files
-            .list(|k| {
-                let Some((dir, f)) = k.rsplit_once('/') else { return false };
-                (dir == "cars" || dir.ends_with("/cars")) && f.ends_with(".zip") && !dir.contains("audio")
-                    && !matches!(f, "shared.zip" | "driver.zip" | "appearancepresets.zip" | "nul_car_00.zip")
-            })
-            .into_iter()
-            .map(|(key, f)| Car { key: key[..key.len() - 4].to_string(), name: f[..f.len() - 4].to_string() })
-            .collect();
-        // content packs keep a car as a folder: cars/NAME/name.carbin
-        for (key, f) in files.list(|k| loose_car(k).is_some()) {
-            let dir = loose_car(&key).unwrap_or_default();
-            let name = f[..f.len() - 7].to_string();
-            if !cars.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
-                cars.push(Car { key: dir.to_string(), name });
+        let mut sets: Vec<Set> = Vec::new();
+        for p in paths {
+            let files = Files::open(std::slice::from_ref(p))?;
+            let title = files.title();
+            // files that do not say which game they are from (a lone car or wheel) join the first one
+            match sets.iter_mut().find(|s| s.title == title || s.title.is_none() || title.is_none()) {
+                Some(s) => {
+                    s.files.merge(files);
+                    s.title = s.title.or(title);
+                }
+                None => sets.push(Set { files, data: HashMap::new(), title }),
             }
         }
-        cars.sort_by_key(|c| c.name.to_lowercase());
+        let (mut cars, mut notes) = (Vec::new(), Vec::new());
+        for (i, s) in sets.iter_mut().enumerate() {
+            notes.append(&mut s.files.notes);
+            s.data = db::load_all(&s.files, &mut notes);
+            let list = car_list(&s.files);
+            let game = game_tag(s.title, &s.files, &list);
+            if s.data.is_empty() && !list.is_empty() {
+                notes.push(format!("{game}: no gamedb.slt with car data: wheels cannot be placed"));
+            }
+            cars.extend(list.into_iter().map(|(key, name)| {
+                let id = if game == "FM2" { name.clone() } else { format!("{name}_{}", game.to_lowercase()) };
+                Car { key, name, id, set: i, game }
+            }));
+        }
+        cars.sort_by_key(|c| c.id.to_lowercase());
         if cars.is_empty() {
             bail!("no cars found (looked for Media/cars/*.zip and car folders). Track and other packs have none");
         }
-        if data.is_empty() {
-            notes.push("no gamedb.slt with car data: wheels cannot be placed".into());
-        }
-        Ok(Library { files, cars, data, notes })
+        Ok(Library { sets, cars, notes })
     }
 
+    /// A car by its id, or by the game's own name when only one opened game has it.
     pub fn find(&self, name: &str) -> Option<&Car> {
-        self.cars.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+        self.cars.iter().find(|c| c.id.eq_ignore_ascii_case(name)).or_else(|| {
+            let mut all = self.cars.iter().filter(|c| c.name.eq_ignore_ascii_case(name));
+            all.next().filter(|_| all.next().is_none())
+        })
+    }
+
+    fn files(&self, car: &Car) -> &Files {
+        &self.sets[car.set].files
     }
 
     pub fn data(&self, car: &Car) -> Option<&CarData> {
-        self.data.get(&car.name.to_lowercase())
+        self.sets[car.set].data.get(&car.name.to_lowercase())
     }
 
     /// Writes the car in the wanted colours and, when the game lists its factory colours, `<car>.paints.toml`.
     pub fn export(&self, car: &Car, out: &Path, opt: &Options) -> Result<Report> {
         let list = self.data(car).map(|d| d.paints.clone()).unwrap_or_default();
         let names = paint::names(&list);
-        let file = |i: usize| format!("{}_{}_{}", car.name, i + 1, names[i].to_lowercase().replace(' ', "_"));
+        let file = |i: usize| format!("{}_{}_{}", car.id, i + 1, names[i].to_lowercase().replace(' ', "_"));
         let mut rep = match opt.paint {
-            Paints::White | Paints::All => self.export_one(car, out, opt, None, &car.name)?,
+            Paints::White | Paints::All => self.export_one(car, out, opt, None, &car.id)?,
             Paints::Custom(rgb) => {
                 let p = Paint { rgb, ..Default::default() };
-                self.export_one(car, out, opt, Some(&p), &format!("{}_{rgb:06x}", car.name))?
+                self.export_one(car, out, opt, Some(&p), &format!("{}_{rgb:06x}", car.id))?
             }
             Paints::Factory(n) => {
                 let p = list.get(n - 1).with_context(|| format!("this car has {} factory colours", list.len()))?;
@@ -149,13 +218,13 @@ impl Library {
             }
         }
         if !list.is_empty() {
-            std::fs::write(out.join(format!("{}.paints.toml", car.name)), paint::toml(&car.name, &list))?;
+            std::fs::write(out.join(format!("{}.paints.toml", car.id)), paint::toml(&car.id, &list))?;
         }
         Ok(rep)
     }
 
     fn export_one(&self, car: &Car, out: &Path, opt: &Options, paint: Option<&Paint>, file: &str) -> Result<Report> {
-        let zip = self.files.archive(&car.key).context("car file is gone")??;
+        let zip = self.files(car).archive(&car.key).context("car file is gone")??;
         let mut rep = Report::default();
         let mut models: Vec<(Place, Model)> = Vec::new();
         let mut brakes: Vec<(String, Model)> = Vec::new();
@@ -218,7 +287,7 @@ impl Library {
         let frame = |p: [f32; 3]| [-p[0], p[1] - ground, -(p[2] - cz)];
         let turn = |n: [f32; 3]| [-n[0], n[1], -n[2]];
 
-        let mut b = Builder { glb: Glb::new(), files: &self.files, game, mats: HashMap::new(), images: HashMap::new(), raw: opt.raw_names, paint: paint.cloned(), tint: None, lo: [f32::MAX; 3], hi: [f32::MIN; 3], tris: 0 };
+        let mut b = Builder { glb: Glb::new(), files: self.files(car), game, mats: HashMap::new(), images: HashMap::new(), raw: opt.raw_names, paint: paint.cloned(), tint: None, lo: [f32::MAX; 3], hi: [f32::MIN; 3], tris: 0 };
         for (place, part, l) in &chosen {
             b.part(&part.name, part, *l, &zip, *place, &|v| (frame(v.pos), turn(v.normal)), false, &|_| true);
         }
@@ -248,7 +317,7 @@ impl Library {
     #[allow(clippy::too_many_arguments)]
     fn wheels(&self, car: &Car, d: &CarData, b: &mut Builder, brakes: &[(String, Model)], car_zip: &Zip, lod: u32, with_brakes: bool, frame: &dyn Fn([f32; 3]) -> [f32; 3]) -> Result<()> {
         let name = d.wheel.clone().unwrap_or_else(|| car.name.clone());
-        let zip = self.files.archive(&format!("wheels/{name}")).with_context(|| format!("wheel {name} is not in the opened files (a DLC car may need the game disc opened too)"))??;
+        let zip = self.files(car).archive(&format!("wheels/{name}")).with_context(|| format!("wheel {name} is not in the opened files (a DLC car may need the game disc opened too)"))??;
         let e = zip.entries.iter().find(|e| e.name.to_lowercase().ends_with(".carbin") && !e.name.to_lowercase().contains("stripped")).context("no wheel model")?;
         let model = Model::parse(&zip.read(e)?)?;
         let part = model.parts.iter().find(|p| p.name.eq_ignore_ascii_case("wheel")).or(model.parts.first()).context("empty wheel model")?;
@@ -317,7 +386,7 @@ impl Library {
                     if drum && what == "caliper" {
                         continue;
                     }
-                    let Some(m) = self.generic_brake(k.size, &kind) else {
+                    let Some(m) = generic_brake(self.files(car), k.size, &kind) else {
                         missing.insert(format!("{}_{kind}", k.size));
                         continue;
                     };
@@ -356,14 +425,14 @@ impl Library {
         }
         Ok(())
     }
+}
 
-    /// `brakes/12_rotor_steel.rmb.carbin`, or the nearest size there is.
-    fn generic_brake(&self, size: u32, kind: &str) -> Option<Model> {
-        [0i32, -1, 1, -2, 2].iter().find_map(|d| {
-            let data = self.files.read(&format!("brakes/{}_{kind}.rmb.carbin", size as i32 + d))?.ok()?;
-            Model::parse(&data).ok()
-        })
-    }
+/// `brakes/12_rotor_steel.rmb.carbin`, or the nearest size there is.
+fn generic_brake(files: &Files, size: u32, kind: &str) -> Option<Model> {
+    [0i32, -1, 1, -2, 2].iter().find_map(|d| {
+        let data = files.read(&format!("brakes/{}_{kind}.rmb.carbin", size as i32 + d))?.ok()?;
+        Model::parse(&data).ok()
+    })
 }
 
 /// How far the generic calipers stand out from the wheel's middle plane, with a little air.
