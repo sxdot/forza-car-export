@@ -18,6 +18,9 @@ Each GLB holds the whole car: one object per part, wheels in place (`rim_FL`, `t
 ground at 0, nose at +Z (`front = "-y"` for carkit). Materials get names whose words GT3R and GT4R
 read as roles (`paint_`, `glass_`, `tail_`...); the game's own name is in the material's extras.
 
+Only what the game itself paints is named `paint_`: Forza's own paint mask splits badges, vents and trim off as `trim_bdy`
+(`*_edge` are the triangles that hold both, as cut-outs), so a new colour in the Revisited games leaves them alone.
+
 By default a car is written in plain white (`<car>.glb`, for the Revisited games, which add the paint themselves) and once per
 factory colour (`<car>_1_blue.glb`...). `<car>.paints.toml` holds those colours as carkit's `[paints]` table. `--color` picks
 one. Brake discs and calipers follow the car's stock size, type, caliper angle and caliper colour from the game's database.
