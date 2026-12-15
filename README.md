@@ -3,7 +3,7 @@
 Exports cars from the Xbox 360 Forza games (Motorsport 2, 3, 4, Horizon 1, 2) to GLB, as source models for
 GT3 Revisited and GT4 Revisited car mods. Written in Rust for Linux, Windows and macOS. Needs no Xbox SDK files.
 
-No game data is included: you need your own copy of the games. The models belong to the games' owners; do not share them.
+No game data is included: you need your own copy of the games.
 
 ## Use
 
