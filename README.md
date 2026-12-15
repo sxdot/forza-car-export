@@ -15,14 +15,18 @@ forza-car-export export "Forza Motorsport 2.iso" --car fer_f40_87 -o out [--kit 
 ```
 
 Each GLB holds the whole car: one object per part, wheels in place (`rim_FL`, `tire_FL`...), textures embedded, metres,
-ground at 0, nose at +Z (`front = "-y"` for carkit). Paint is plain white. Materials get names whose words GT3R and GT4R
+ground at 0, nose at +Z (`front = "-y"` for carkit). Materials get names whose words GT3R and GT4R
 read as roles (`paint_`, `glass_`, `tail_`...); the game's own name is in the material's extras.
+
+By default a car is written in plain white (`<car>.glb`, for the Revisited games, which add the paint themselves) and once per
+factory colour (`<car>_1_blue.glb`...). `<car>.paints.toml` holds those colours as carkit's `[paints]` table. `--color` picks
+one. Brake discs and calipers follow the car's stock size, type, caliper angle and caliper colour from the game's database.
 
 ## Tested
 
 | Game | State |
 | --- | --- |
-| Forza Motorsport 2 | disc image: all 310 cars export; 4 looked at in Blender. 3 aftermarket wheels do not read. No brakes yet |
+| Forza Motorsport 2 | disc image: all 310 cars export; 4 looked at in Blender. 3 aftermarket wheels do not read. |
 | Forza Horizon | extracted folder: 7 cars exported, not looked at yet |
 | Motorsport 3, 4, Horizon 2, DLC packages | written from the format notes, never run on real files |
 

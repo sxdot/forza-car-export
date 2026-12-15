@@ -1,5 +1,6 @@
 //! The window: open a disc, tick cars, export.
 use crate::export::{Library, Options};
+use crate::paint::Paints;
 use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::BTreeSet;
@@ -22,6 +23,7 @@ struct App {
     search: String,
     picked: BTreeSet<String>,
     opt: Options,
+    custom: [u8; 3],
     log: Vec<(String, bool)>,
     work: Option<Receiver<Msg>>,
     stop: Arc<AtomicBool>,
@@ -48,6 +50,7 @@ impl App {
             search: String::new(),
             picked: BTreeSet::new(),
             opt: Options::default(),
+            custom: [30, 66, 181],
             log: vec![],
             work: None,
             stop: Arc::default(),
@@ -117,7 +120,8 @@ impl App {
                             let _ = tx.send(Msg::Line(format!("{n}: {w}"), true));
                         }
                         let kits = if r.kits.is_empty() { String::new() } else { format!(" · kits: {}", r.kits.join(" ")) };
-                        tx.send(Msg::Line(format!("{n}.glb · {} triangles · {:.2} m long · wheelbase {:.3} m{kits}", r.triangles, r.size[2], r.wheelbase), false))
+                        let colours = if r.paints.is_empty() { String::new() } else { format!(" · colours: {}", r.paints.join(", ")) };
+                        tx.send(Msg::Line(format!("{n}.glb · {} triangles · {:.2} m long · wheelbase {:.3} m{kits}{colours}", r.triangles, r.size[2], r.wheelbase), false))
                     }
                     Ok(Err(e)) => tx.send(Msg::Line(format!("{n}: {e:#}"), true)),
                     Err(_) => tx.send(Msg::Line(format!("{n}: the file could not be read"), true)),
@@ -221,7 +225,29 @@ impl eframe::App for App {
                     ui.selectable_value(&mut self.opt.variant, v.to_string(), name(v));
                 }
             });
+            let hex = |c: [u8; 3]| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+            let mut paint = self.opt.paint;
+            let text = match paint {
+                Paints::All => "All factory colours",
+                Paints::White => "White (for mods)",
+                Paints::Factory(_) => "First factory colour",
+                Paints::Custom(_) => "My own colour",
+            };
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_label("Paint").selected_text(text).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut paint, Paints::All, "All factory colours").on_hover_text("White plus one file per colour");
+                    ui.selectable_value(&mut paint, Paints::White, "White (for mods)");
+                    ui.selectable_value(&mut paint, Paints::Factory(1), "First factory colour");
+                    ui.selectable_value(&mut paint, Paints::Custom(hex(self.custom)), "My own colour");
+                });
+                if let Paints::Custom(_) = paint {
+                    ui.color_edit_button_srgb(&mut self.custom);
+                    paint = Paints::Custom(hex(self.custom));
+                }
+            });
+            self.opt.paint = paint;
             ui.checkbox(&mut self.opt.wheels, "Wheels and tyres in place");
+            ui.add_enabled(self.opt.wheels, egui::Checkbox::new(&mut self.opt.brakes, "Brake discs and calipers"));
             ui.checkbox(&mut self.opt.interior, "Interior");
             ui.checkbox(&mut self.opt.raised, "Pop-up headlamps raised");
             let mut roles = !self.opt.raw_names;

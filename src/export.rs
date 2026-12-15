@@ -3,6 +3,7 @@ use crate::carbin::{norm, Game, Kind, Model, Part, Vertex};
 use crate::db::{self, CarData};
 use crate::glb::{Geometry, Glb};
 use crate::material::{self, Look, Place};
+use crate::paint::{self, Paint, Paints};
 use crate::vfs::Files;
 use crate::xds::Image;
 use crate::zip::Zip;
@@ -18,6 +19,8 @@ pub struct Options {
     /// Body kit: "stock", "race", or a kit letter.
     pub variant: String,
     pub wheels: bool,
+    pub brakes: bool,
+    pub paint: Paints,
     pub interior: bool,
     /// Pop-up headlamps (and other moving parts) raised instead of closed.
     pub raised: bool,
@@ -27,7 +30,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { lod: 0, variant: "stock".into(), wheels: true, interior: true, raised: false, raw_names: false }
+        Options { lod: 0, variant: "stock".into(), wheels: true, brakes: true, paint: Paints::All, interior: true, raised: false, raw_names: false }
     }
 }
 
@@ -69,6 +72,8 @@ pub struct Report {
     pub size: [f32; 3],
     pub wheelbase: f32,
     pub kits: Vec<String>,
+    /// Names of the colours written, besides white.
+    pub paints: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -104,7 +109,37 @@ impl Library {
         self.data.get(&car.name.to_lowercase())
     }
 
+    /// Writes the car in the wanted colours and, when the game lists its factory colours, `<car>.paints.toml`.
     pub fn export(&self, car: &Car, out: &Path, opt: &Options) -> Result<Report> {
+        let list = self.data(car).map(|d| d.paints.clone()).unwrap_or_default();
+        let names = paint::names(&list);
+        let file = |i: usize| format!("{}_{}_{}", car.name, i + 1, names[i].to_lowercase().replace(' ', "_"));
+        let mut rep = match opt.paint {
+            Paints::White | Paints::All => self.export_one(car, out, opt, None, &car.name)?,
+            Paints::Custom(rgb) => {
+                let p = Paint { rgb, ..Default::default() };
+                self.export_one(car, out, opt, Some(&p), &format!("{}_{rgb:06x}", car.name))?
+            }
+            Paints::Factory(n) => {
+                let p = list.get(n - 1).with_context(|| format!("this car has {} factory colours", list.len()))?;
+                let mut r = self.export_one(car, out, opt, Some(p), &file(n - 1))?;
+                r.paints.push(names[n - 1].clone());
+                r
+            }
+        };
+        if opt.paint == Paints::All {
+            for (i, p) in list.iter().enumerate() {
+                self.export_one(car, out, opt, Some(p), &file(i))?;
+                rep.paints.push(names[i].clone());
+            }
+        }
+        if !list.is_empty() {
+            std::fs::write(out.join(format!("{}.paints.toml", car.name)), paint::toml(&car.name, &list))?;
+        }
+        Ok(rep)
+    }
+
+    fn export_one(&self, car: &Car, out: &Path, opt: &Options, paint: Option<&Paint>, file: &str) -> Result<Report> {
         let zip = Zip::parse(self.files.read(&car.key).context("car file is gone")??)?;
         let mut rep = Report::default();
         let mut models: Vec<(Place, Model)> = Vec::new();
@@ -168,7 +203,7 @@ impl Library {
         let frame = |p: [f32; 3]| [-p[0], p[1] - ground, -(p[2] - cz)];
         let turn = |n: [f32; 3]| [-n[0], n[1], -n[2]];
 
-        let mut b = Builder { glb: Glb::new(), files: &self.files, game, mats: HashMap::new(), images: HashMap::new(), raw: opt.raw_names, lo: [f32::MAX; 3], hi: [f32::MIN; 3], tris: 0 };
+        let mut b = Builder { glb: Glb::new(), files: &self.files, game, mats: HashMap::new(), images: HashMap::new(), raw: opt.raw_names, paint: paint.cloned(), tint: None, lo: [f32::MAX; 3], hi: [f32::MIN; 3], tris: 0 };
         for (place, part, l) in &chosen {
             b.part(&part.name, part, *l, &zip, *place, &|v| (frame(v.pos), turn(v.normal)), false, &|_| true);
         }
@@ -176,7 +211,7 @@ impl Library {
         if opt.wheels {
             match placed {
                 Some(d) => {
-                    if let Err(e) = self.wheels(car, d, &mut b, &brakes, &zip, lod, &frame) {
+                    if let Err(e) = self.wheels(car, d, &mut b, &brakes, &zip, lod, opt.brakes, &frame) {
                         rep.warnings.push(format!("wheels: {e:#}"));
                     }
                 }
@@ -186,17 +221,17 @@ impl Library {
         rep.size = [0, 1, 2].map(|i| b.hi[i] - b.lo[i]);
         rep.triangles = b.tris;
         rep.wheelbase = placed.map_or(0.0, |d| d.wheelbase);
-        let extras = json!({"source": game.name(), "car": car.name, "lod": lod, "variant": opt.variant, "wheelbase_m": rep.wheelbase,
+        let extras = json!({"source": game.name(), "car": car.name, "lod": lod, "variant": opt.variant, "paint": paint.map(|p| format!("#{:06X}", p.rgb)), "wheelbase_m": rep.wheelbase,
             "note": "Extracted from a game disc for personal use. The model belongs to the game's owners."});
         let bytes = b.glb.finish(&car.name, extras)?;
         std::fs::create_dir_all(out)?;
-        rep.path = out.join(format!("{}.glb", car.name));
+        rep.path = out.join(format!("{file}.glb"));
         std::fs::write(&rep.path, bytes).with_context(|| format!("writing {}", rep.path.display()))?;
         Ok(rep)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wheels(&self, car: &Car, d: &CarData, b: &mut Builder, brakes: &[(String, Model)], car_zip: &Zip, lod: u32, frame: &dyn Fn([f32; 3]) -> [f32; 3]) -> Result<()> {
+    fn wheels(&self, car: &Car, d: &CarData, b: &mut Builder, brakes: &[(String, Model)], car_zip: &Zip, lod: u32, with_brakes: bool, frame: &dyn Fn([f32; 3]) -> [f32; 3]) -> Result<()> {
         let name = d.wheel.clone().unwrap_or_else(|| car.name.clone());
         let raw = self.files.read(&format!("wheels/{name}.zip")).with_context(|| format!("wheels/{name}.zip is not on the disc"))??;
         let zip = Zip::parse(raw)?;
@@ -227,6 +262,15 @@ impl Library {
             }
         }
         let rim_part = close.as_ref().unwrap_or(part);
+        // the innermost point of the spokes in front of the brakes
+        let spokes = {
+            let buf = rim_part.buffer(rim_lod);
+            let r = rim1.0 * 0.25..rim1.0 * 0.7;
+            rim_part.meshes.iter().filter(|m| m.lod == rim_lod && !is_tire(&m.material) && !material::hidden(&m.material) && !m.material.eq_ignore_ascii_case("inner_rim"))
+                .flat_map(|m| m.tris.iter().flatten()).map(|i| &buf[*i as usize].pos).filter(|p| r.contains(&p[1].hypot(p[2])))
+                .map(|p| p[0]).fold(tire_r.1, f32::max)
+        };
+        let mut missing = BTreeSet::new();
         for (axle, side, tag) in [(0, -1.0f32, "FL"), (0, 1.0, "FR"), (1, -1.0, "RL"), (1, 1.0, "RR")] {
             let width = d.tire[axle][0] / 1000.0;
             let radius = d.tire_radius(axle);
@@ -245,6 +289,45 @@ impl Library {
             };
             b.part(&format!("rim_{tag}"), rim_part, rim_lod, &zip, Place::Wheel(rim_lod), &shape, side > 0.0, &|m| !is_tire(m));
             b.part(&format!("tire_{tag}"), part, tire_lod, &zip, Place::Wheel(tire_lod), &shape, side > 0.0, &|m| is_tire(m));
+            if !with_brakes {
+                continue;
+            }
+            if brakes.is_empty() {
+                // FM2: the game's generic discs and calipers, by the car's stock brakes. Outer face at -X like the wheels.
+                let Some(k) = &d.brakes[axle] else { continue };
+                let behind = -(spokes - mx) * sx; // how far out the spokes' backs are
+                let shift = (CALIPER_OUT - behind).clamp(0.0, 0.08);
+                let drum = k.kind == "drum";
+                let disc_r = k.size as f32 * 0.0127;
+                for (what, kind) in [("brake_disc", k.kind.clone()), ("caliper", format!("caliper_{}", k.pistons))] {
+                    if drum && what == "caliper" {
+                        continue;
+                    }
+                    let Some(m) = self.generic_brake(k.size, &kind) else {
+                        missing.insert(format!("{}_{kind}", k.size));
+                        continue;
+                    };
+                    let turn = if what == "caliper" { -k.angle } else { 0.0 };
+                    let (sin, cos) = turn.sin_cos();
+                    let put = |v: &Vertex| {
+                        let rot = |p: [f32; 3]| [p[0] * -side, p[1] * cos - p[2] * sin, p[1] * sin + p[2] * cos];
+                        let (p, n) = (rot([v.pos[0] + shift, v.pos[1], v.pos[2]]), rot(v.normal));
+                        (frame([0, 1, 2].map(|i| p[i] + center[i])), [-n[0], n[1], -n[2]])
+                    };
+                    b.tint = (what == "caliper").then_some(k.color);
+                    for mut p in m.parts {
+                        // the disc files carry a large dark plate that stops the player seeing through the wheel
+                        let far: Vec<bool> = p.verts.iter().map(|v| v.pos[1].hypot(v.pos[2]) > disc_r * 1.3).collect();
+                        let lod = p.meshes.iter().map(|m| m.lod).min().unwrap_or(1);
+                        if what == "brake_disc" {
+                            p.meshes.iter_mut().for_each(|m| m.tris.retain(|t| t.iter().all(|i| !far[*i as usize])));
+                        }
+                        b.part(&format!("{what}_{tag}"), &p, lod, car_zip, Place::Brake, &put, side > 0.0, &|_| true);
+                    }
+                    b.tint = None;
+                }
+                continue;
+            }
             let corner = ["lf", "rf", "lr", "rr"][axle * 2 + (side > 0.0) as usize];
             for (_, m) in brakes.iter().filter(|(c, _)| c == corner) {
                 for p in &m.parts {
@@ -254,9 +337,23 @@ impl Library {
                 }
             }
         }
+        if !missing.is_empty() {
+            bail!("no brake model for {}", missing.into_iter().collect::<Vec<_>>().join(", "));
+        }
         Ok(())
     }
+
+    /// `brakes/12_rotor_steel.rmb.carbin`, or the nearest size there is.
+    fn generic_brake(&self, size: u32, kind: &str) -> Option<Model> {
+        [0i32, -1, 1, -2, 2].iter().find_map(|d| {
+            let data = self.files.read(&format!("brakes/{}_{kind}.rmb.carbin", size as i32 + d))?.ok()?;
+            Model::parse(&data).ok()
+        })
+    }
 }
+
+/// How far the generic calipers stand out from the wheel's middle plane, with a little air.
+const CALIPER_OUT: f32 = 0.032;
 
 /// Largest radius and the x range of the vertices the wanted materials use.
 fn reach(p: &Part, lod: u32, want: &dyn Fn(&str) -> bool, other: Option<&[[f32; 3]]>) -> Option<(f32, f32, f32)> {
@@ -358,6 +455,9 @@ struct Builder<'a> {
     mats: HashMap<(String, Place2), usize>,
     images: HashMap<String, Option<Image>>,
     raw: bool,
+    paint: Option<Paint>,
+    /// colour of the caliper being added
+    tint: Option<u32>,
     lo: [f32; 3],
     hi: [f32; 3],
     tris: usize,
@@ -440,13 +540,20 @@ impl Builder<'_> {
             Place::Wheel(0) => Place2::WheelClose,
             Place::Wheel(_) => Place2::Wheel,
         };
-        if let Some(i) = self.mats.get(&(name.to_string(), set)) {
+        let cache = self.tint.map_or(name.to_string(), |t| format!("{name}#{t:06x}"));
+        if let Some(i) = self.mats.get(&(cache.clone(), set)) {
             return *i;
         }
         let look = material::look(name);
         let cut_ok = look == Look::Grille || name.eq_ignore_ascii_case("badge2");
         let mut tex = None;
-        for (file, shared) in material::textures(name, self.game, place) {
+        let mut files = material::textures(name, self.game, place);
+        if let Some(own) = self.paint.as_ref().and_then(|p| p.texture.as_ref()) {
+            // some colours come with their own body texture (stripes, a second tone)
+            let swaps: Vec<_> = files.iter().filter(|f| f.0.starts_with("nodamage")).map(|f| (f.0.replace("nodamage", own), f.1)).collect();
+            files.splice(0..0, swaps);
+        }
+        for (file, shared) in files {
             if let Some(img) = self.image(&file, shared, zip).cloned() {
                 let cut = cut_ok && img.has_cutout();
                 if let Ok(png) = img.png(cut) {
@@ -455,7 +562,18 @@ impl Builder<'_> {
                 break;
             }
         }
-        let (color, metallic, rough) = material::surface(look, name, tex.is_some());
+        let (mut color, mut metallic, mut rough) = material::surface(look, name, tex.is_some());
+        if let (Look::Paint, Some(p)) = (look, &self.paint) {
+            let [r, g, b] = paint::linear(p.rgb);
+            color = [r, g, b, 1.0];
+            if p.metallic {
+                (metallic, rough) = (0.35, 0.3);
+            }
+        }
+        if let Some(t) = self.tint {
+            let [r, g, b] = paint::linear(t);
+            (color, metallic, rough) = ([r, g, b, 1.0], 0.1, 0.35);
+        }
         let mut out = if self.raw { name.to_string() } else { material::role_name(name) };
         if matches!(place, Place::Wheel(_)) && !out.contains("rim") && !out.contains("tire") {
             out = format!("{out}_rim");
@@ -486,7 +604,7 @@ impl Builder<'_> {
         }
         self.glb.materials.push(m);
         let i = self.glb.materials.len() - 1;
-        self.mats.insert((name.to_string(), set), i);
+        self.mats.insert((cache, set), i);
         i
     }
 }

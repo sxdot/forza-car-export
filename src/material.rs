@@ -69,6 +69,9 @@ pub fn look(material: &str) -> Look {
 pub fn textures(material: &str, game: Game, place: Place) -> Vec<(String, bool)> {
     let m = material.to_lowercase();
     let lod0 = matches!(place, Place::Lod0 | Place::Cockpit | Place::Brake) && game != Game::Fm2;
+    if place == Place::Brake && game == Game::Fm2 {
+        return vec![("rotor0.xds".into(), true)];
+    }
     let own = |n: &str| {
         let mut v = Vec::new();
         if lod0 {

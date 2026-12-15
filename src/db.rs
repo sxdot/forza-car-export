@@ -1,4 +1,5 @@
 //! The car's measurements and stock wheel from the game's own database (gamedb.slt, SQLite).
+use crate::paint::Paint;
 use crate::vfs::Files;
 use rusqlite::{types::ValueRef, Connection};
 use std::collections::HashMap;
@@ -15,6 +16,22 @@ pub struct CarData {
     pub ride_height: [f32; 2],
     /// front, rear: width mm, aspect %, rim inches
     pub tire: [[f32; 3]; 2],
+    pub paints: Vec<Paint>,
+    /// front, rear
+    pub brakes: [Option<Brake>; 2],
+}
+
+#[derive(Clone, Debug)]
+pub struct Brake {
+    /// disc diameter, inches
+    pub size: u32,
+    /// `drum`, `rotor_steel`...: the middle of the model's file name
+    pub kind: String,
+    pub pistons: u32,
+    /// where the caliper sits around the axle, radians from the top towards the nose
+    pub angle: f32,
+    /// 0xRRGGBB
+    pub color: u32,
 }
 
 impl CarData {
@@ -61,10 +78,40 @@ fn load(data: &[u8], out: &mut HashMap<String, CarData>) -> rusqlite::Result<()>
         .into_iter()
         .filter_map(|r| Some((r.get("id")?.clone(), r)))
         .collect();
+    let mut paints: HashMap<String, Vec<Paint>> = HashMap::new();
+    for r in rows(&c, "SELECT * FROM Combo_Colors ORDER BY Ordinal, Sequence").unwrap_or_default() {
+        let (Some(car), Some(rgb)) = (r.get("ordinal"), r.get("rgb").and_then(|v| v.parse::<i64>().ok())) else { continue };
+        let tex = r.get("basetexture").map(|t| t.trim().to_lowercase()).and_then(|t| t.rsplit_once('.').map(|(a, _)| a.to_string()));
+        paints.entry(car.clone()).or_default().push(Paint {
+            rgb: rgb as u32 & 0xff_ffff,
+            metallic: r.get("metallic").is_some_and(|m| m == "1"),
+            texture: tex.filter(|t| t != "nodamage" && !t.is_empty()),
+        });
+    }
+    let kinds: HashMap<String, String> = rows(&c, "SELECT BrakeTypeID AS id, PartName AS name FROM List_BrakeType")
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| Some((r.get("id")?.clone(), r.get("name")?.to_lowercase())))
+        .collect();
+    let brakes: HashMap<String, Row> = rows(&c, "SELECT * FROM List_UpgradeBrakes WHERE IsStock = 1")
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| Some((r.get("ordinal")?.clone(), r)))
+        .collect();
     for r in rows(&c, "SELECT * FROM Data_Car")? {
         let (Some(id), Some(name)) = (r.get("id"), r.get("medianame")) else { continue };
         let body = bodies.get(&format!("{id}000")).or_else(|| bodies.get(id)).unwrap_or(&r);
         let num = |row: &Row, names: &[&str]| names.iter().find_map(|n| row.get(*n)?.parse::<f32>().ok()).unwrap_or(0.0);
+        let brake = |end: &str| {
+            let b = brakes.get(id)?;
+            Some(Brake {
+                size: num(b, &[&format!("{end}brakesize")]) as u32,
+                kind: kinds.get(b.get(&format!("{end}braketypeid"))?)?.clone(),
+                pistons: num(b, &[&format!("{end}caliperpistons")]) as u32,
+                angle: num(&r, &[&format!("caliperangle{end}")]),
+                color: r.get(&format!("caliperrgb{end}")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0x808080) as u32 & 0xff_ffff,
+            })
+        };
         out.entry(name.to_lowercase()).or_insert(CarData {
             year: num(&r, &["year"]) as i64,
             wheel: r.get("stockwheelid").and_then(|w| wheels.get(w)).cloned(),
@@ -72,6 +119,8 @@ fn load(data: &[u8], out: &mut HashMap<String, CarData>) -> rusqlite::Result<()>
             center_z: num(body, &["bottomcenterwheelbaseposz"]),
             track_outer: [num(body, &["modelfronttrackouter"]), num(body, &["modelreartrackouter"])],
             ride_height: [num(body, &["modelfrontstockrideheight"]), num(body, &["modelrearstockrideheight"])],
+            paints: paints.get(id).cloned().unwrap_or_default(),
+            brakes: [brake("front"), brake("rear")],
             tire: [
                 [
                     num(&r, &["fronttirewidthmm", "stocktire-frontwidth-mm"]),

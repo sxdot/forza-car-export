@@ -4,6 +4,7 @@ mod export;
 mod glb;
 mod gui;
 mod material;
+mod paint;
 mod rd;
 mod vfs;
 mod xds;
@@ -25,6 +26,9 @@ Forza Car Export: cars from the Xbox 360 Forza games to GLB
 
   --lod N          level of detail: 0 closest (default; FM2 starts at 1) to 5
   --kit NAME       body kit: stock (default), race, b, c... (an export lists what the car has)
+  --color WHICH    all (default: white plus one file per factory colour), white, a factory colour's number,
+                   or any colour as RRGGBB. <car>.paints.toml lists the factory colours for carkit
+  --no-brakes      leave out the discs and calipers
   --no-wheels      body only
   --no-interior    leave out the seats, dashboard and roll cage
   --raised         pop-up headlamps up (default: closed)
@@ -52,6 +56,8 @@ fn run() -> Result<()> {
             "--lod" => opt.lod = value()?.parse().context("--lod needs a number")?,
             "--kit" => opt.variant = value()?,
             "--no-wheels" => opt.wheels = false,
+            "--no-brakes" => opt.brakes = false,
+            "--color" | "--colour" => opt.paint = paint::Paints::parse(&value()?).context("--color takes all, white, a number or RRGGBB")?,
             "--no-interior" => opt.interior = false,
             "--raised" => opt.raised = true,
             "--raw-names" => opt.raw_names = true,
@@ -94,6 +100,9 @@ fn run() -> Result<()> {
                         println!("{}: {} LOD {}, {} parts, {} triangles, {:.2} x {:.2} x {:.2} m, wheelbase {:.3} m{}", r.path.display(), r.game, r.lod,
                             r.parts, r.triangles, r.size[2], r.size[0], r.size[1], r.wheelbase,
                             if r.kits.is_empty() { String::new() } else { format!(", kits: {}", r.kits.join(" ")) });
+                        if !r.paints.is_empty() {
+                            println!("  colours: {}", r.paints.join(", "));
+                        }
                         for w in r.warnings {
                             println!("  warning: {w}");
                         }
