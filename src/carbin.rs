@@ -68,8 +68,6 @@ impl Part {
 pub struct Model {
     pub game: Game,
     pub kind: Kind,
-    /// Wheel header: lip min/max x, tyre min/max x, rim max radius, tyre max radius (two values each).
-    pub tire: Option<[f32; 12]>,
     pub parts: Vec<Part>,
     /// Bytes left after the model (0 when everything was understood).
     pub trailing: usize,
@@ -95,18 +93,14 @@ impl Model {
     pub fn parse(d: &[u8]) -> Result<Model> {
         let mut r = Rd::new(d);
         let head = r.u32()?;
-        let (kind, game, tire) = if let (1, Some(g)) = (head, peek(d, 4)) {
-            (Kind::Brake, g, None)
+        let (kind, game) = if let (1, Some(g)) = (head, peek(d, 4)) {
+            (Kind::Brake, g)
         } else if let (2, Some(g)) = (head, peek(d, 24)) {
             r.skip(20)?;
-            (Kind::Wheel, g, None)
+            (Kind::Wheel, g)
         } else if let (3, Some(g)) = (head, peek(d, 72)) {
-            r.skip(20)?;
-            let mut t = [0f32; 12];
-            for v in &mut t {
-                *v = r.f32()?;
-            }
-            (Kind::Wheel, g, Some(t))
+            r.skip(68)?; // brake pivot, tyre extents
+            (Kind::Wheel, g)
         } else if (1..=5).contains(&head) {
             r.skip(256)?;
             if peek(d, r.p) != Some(Game::Fm2) {
@@ -119,7 +113,7 @@ impl Model {
                 }
             }
             match peek(d, r.p) {
-                Some(g) => (Kind::Body, g, None),
+                Some(g) => (Kind::Body, g),
                 None => bail!("not a known Forza car model (no ModelSettings after the header)"),
             }
         } else {
@@ -170,7 +164,7 @@ impl Model {
                 m.tris.retain(|t| t.iter().all(|&i| (i as usize) < n));
             }
         }
-        Ok(Model { game, kind, tire, parts, trailing: d.len() - r.p })
+        Ok(Model { game, kind, parts, trailing: d.len() - r.p })
     }
 }
 

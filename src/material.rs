@@ -136,7 +136,7 @@ pub fn surface(look: Look, material: &str, textured: bool) -> ([f32; 4], f32, f3
 /// GT3R / GT4R pick a material's role from words in its name (paint/body, glass/window, chrome/metal, brake/tail,
 /// head/lamp/light, else plain). This gives every material a name with the right word and no accidental one.
 pub fn role_name(material: &str) -> String {
-    let m = material.to_lowercase();
+    let m = material.to_lowercase().replace("detail", "dtl");
     let mut plain = m.clone();
     for (from, to) in [("headliner", "roofliner"), ("paint", "pnt"), ("body", "bdy"), ("glass", "gls"), ("window", "wndw"), ("chrome", "shine"),
         ("metal", "alloy"), ("brake", "disc"), ("tail", "rear"), ("head", "front"), ("lamp", "lmp"), ("light", "lit")] {
