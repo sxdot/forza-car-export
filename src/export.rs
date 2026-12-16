@@ -86,7 +86,8 @@ maz Mazda,mcl McLaren,mer Mercedes-Benz,min MINI,mit Mitsubishi,nis Nissan,nob N
 pon Pontiac,por Porsche,pro Proto,rad Radical,ren Renault,ruf RUF,saa Saab,sal Saleen,sat Saturn,sci Scion,sea SEAT,she Shelby,ssc SSC,\
 sub Subaru,toy Toyota,tvr TVR,ult Ultima,vau Vauxhall,vol Volvo,vw Volkswagen,\
 ah Austin-Healey,amc AMC,ber Bertone,bun Bungie,del DeLorean,det De Tomaso,dev Devon,hol Holden,hum HUMMER,jee Jeep,jos Joss,kia Kia,mor Morgan,\
-mos Mosler,mrc Mercury,old Oldsmobile,ros Rossion,sma smart,spa Spada,spy Spyker,suz Suzuki,tes Tesla,wie Wiesmann";
+mos Mosler,mrc Mercury,old Oldsmobile,ros Rossion,sma smart,spa Spada,spy Spyker,suz Suzuki,tes Tesla,wie Wiesmann,\
+eae Eagle,hud Hudson,ken Kenworth,lin Lincoln,mg MG,tri Triumph,vip SRT";
 
 impl Car {
     /// The maker from the file name's prefix, e.g. `Toyota` for `toy_suprarz_98`.
