@@ -111,6 +111,9 @@ pub fn textures(material: &str, game: Game, place: Place) -> Vec<(String, bool)>
 fn cockpit_only(m: &str) -> bool {
     !matches!(m, "frame" | "misc" | "misc2" | "matte_colors" | "emblem" | "rubber_trim" | "plastic2" | "weatherstrip" | "race_kit_red" | "engine")
         && !m.starts_with("body")
+        // Cockpit copies of body panels (hooda, a_pillar) carry the body's paint and livery stickers.
+        && !m.starts_with("paint")
+        && !m.contains("livery")
 }
 
 /// Colour (linear), metallic, roughness.
@@ -168,6 +171,14 @@ mod tests {
             }
         }
         "plain"
+    }
+
+    #[test]
+    fn cockpit_body_materials_use_body_texture() {
+        for m in ["liverybadge", "paint_bdy", "matte_colors", "emblem"] {
+            assert_eq!(textures(m, Game::Fm4, Place::Cockpit)[0].0, "nodamage_lod0.xds", "{m}");
+        }
+        assert_eq!(textures("dash", Game::Fm4, Place::Cockpit)[0].0, "interior_lod0.xds");
     }
 
     #[test]
