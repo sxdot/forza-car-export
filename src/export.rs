@@ -65,6 +65,7 @@ fn game_tag(title: Option<u32>, files: &Files, cars: &[(String, String)]) -> &'s
         Some(0x4D53_07EA) => return "FM2",
         Some(0x4D53_0910) => return "FM4",
         Some(0x4D53_09C9) => return "FH1",
+        Some(0x4D53_0AA4) => return "FH2",
         _ => {}
     }
     let model = cars.iter().take(5).find_map(|(key, _)| {
@@ -87,7 +88,7 @@ pon Pontiac,por Porsche,pro Proto,rad Radical,ren Renault,ruf RUF,saa Saab,sal S
 sub Subaru,toy Toyota,tvr TVR,ult Ultima,vau Vauxhall,vol Volvo,vw Volkswagen,\
 ah Austin-Healey,amc AMC,ber Bertone,bun Bungie,del DeLorean,det De Tomaso,dev Devon,hol Holden,hum HUMMER,jee Jeep,jos Joss,kia Kia,mor Morgan,\
 mos Mosler,mrc Mercury,old Oldsmobile,ros Rossion,sma smart,spa Spada,spy Spyker,suz Suzuki,tes Tesla,wie Wiesmann,\
-eae Eagle,hud Hudson,ken Kenworth,lin Lincoln,mg MG,tri Triumph,vip SRT";
+eae Eagle,hud Hudson,ken Kenworth,lin Lincoln,mg MG,tri Triumph,vip SRT,bow Bowler,pg Playground";
 
 impl Car {
     /// The maker from the file name's prefix, e.g. `Toyota` for `toy_suprarz_98`.
