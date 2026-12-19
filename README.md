@@ -42,7 +42,9 @@ one. Brake discs and calipers follow the car's stock size, type, caliper angle a
 | Forza Motorsport 4 | disc 1: all 312 cars and their wheels read; a few exported and looked at in Blender |
 | Motorsport 4 DLC | all 15 car packs, the Porsche Expansion included: all 176 cars export without warnings; 13 looked at in Blender |
 | Forza Horizon 2 | disc image: all 215 cars and their wheels read; 2 exported and looked at in Blender |
-| Motorsport 3 and the DLC of Motorsport 3, Horizon 1 and Horizon 2 | written from the format notes, never run on real files |
+| Forza Motorsport 3 | Ultimate Collection disc 1: all 310 cars read; 2 exported and looked at in Blender |
+| Motorsport 3 DLC | all 16 car packs, 218 cars: every model reads, all exported without warnings, 14 looked at in Blender. The American, Asian and European Car Packs need disc 1, whose database holds their measurements; the other 13 packs open on their own. Some rear windows show a pattern instead of tinted glass |
+| The DLC of Horizon 1 and Horizon 2 | written from the format notes, never run on real files |
 
 Builds run on GitHub Actions only, with `sccache` as the compiler cache: Linux on every push, Windows and macOS on a
 `v*` tag or a manual run with "all platforms" ticked.
