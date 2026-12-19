@@ -38,7 +38,7 @@ one. Brake discs and calipers follow the car's stock size, type, caliper angle a
 | --- | --- |
 | Forza Motorsport 2 | disc image: all 310 cars export; 4 looked at in Blender. 3 aftermarket wheels do not read. |
 | Forza Horizon | extracted folder: 7 cars exported, not looked at yet |
-| Motorsport 2 DLC | March Car Pack: all 13 cars export and were looked at in Blender |
+| Motorsport 2 DLC | all four car packs, both the LIVE and the PIRS copies: September (11 cars), December (11), March / February (13), Nissan Tournament / Nissan and Peugeot (4). All 39 cars export without warnings; 21 looked at in Blender. Limited Edition Cars and the Pre-Order Car only unlock cars already on the disc; Motegi and Road America are tracks |
 | Forza Motorsport 4 | disc 1: all 312 cars and their wheels read; a few exported and looked at in Blender |
 | Motorsport 4 DLC | all 15 car packs, the Porsche Expansion included: all 176 cars export without warnings; 13 looked at in Blender |
 | Forza Horizon 2 | disc image: all 215 cars and their wheels read; 2 exported and looked at in Blender |
