@@ -13,7 +13,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write   # the release job drafts a GitHub release on a version tag
 
 env:
   CARGO_TERM_COLOR: always
@@ -46,19 +46,59 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, name: windows-x86_64, bin: forza-car-export.exe }
-          - { os: macos-latest, name: macos-arm64, bin: forza-car-export }
+          - { os: windows-latest, name: windows-x86_64, bin: forza-car-export.exe, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, name: macos-arm64, bin: forza-car-export, target: aarch64-apple-darwin }
+          - { os: macos-latest, name: macos-x86_64, bin: forza-car-export, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: mozilla-actions/sccache-action@v0.0.9
-      - run: cargo build --release --locked
-      - run: cargo test --release --locked
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Test (native targets only)
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --release --locked --target ${{ matrix.target }}
       - name: Compiler cache statistics
         if: always()
         run: sccache --show-stats
       - uses: actions/upload-artifact@v4
         with:
           name: forza-car-export-${{ matrix.name }}
-          path: target/release/${{ matrix.bin }}
+          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, desktop]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Package archives
+        run: |
+          set -eu
+          v="${GITHUB_REF_NAME}"
+          mkdir out
+          for d in dist/*/; do
+            n=$(basename "$d"); s="${n}-${v}"
+            mkdir -p "pkg/$s"
+            cp -r "$d"/. "pkg/$s/"
+            # Linux artifact keeps its build layout; flatten it
+            if [ -d "pkg/$s/target" ]; then mv "pkg/$s/target/release/forza-car-export" "pkg/$s/"; rm -rf "pkg/$s/target"; fi
+            cp README.md "pkg/$s/" 2>/dev/null || true
+            [ -f LICENSE ] && cp LICENSE "pkg/$s/"
+            chmod +x "pkg/$s/forza-car-export" 2>/dev/null || true
+            case "$n" in
+              *windows*) (cd pkg && zip -qr "../out/$s.zip" "$s") ;;
+              *)         tar -C pkg -czf "out/$s.tar.gz" "$s" ;;
+            esac
+          done
+          (cd out && sha256sum * > SHA256SUMS)
+          ls -l out
+      - name: Draft the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --draft --generate-notes --title "Forza Car Export $GITHUB_REF_NAME"
